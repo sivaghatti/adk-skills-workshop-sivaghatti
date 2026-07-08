@@ -1,0 +1,1202 @@
+{
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "id": "l-a_v5-wQej9",
+   "metadata": {
+    "id": "l-a_v5-wQej9"
+   },
+   "source": [
+    "# Challenge 4: Answer-Team Pipeline (Search -> Critique -> Refine)\n",
+    "\n",
+    "This notebook builds on the multi-agent structure from **Challenge 3** (a Gemini ADK agent system with logging/validation callbacks and an event-trace test harness), but swaps out the weather domain entirely for a **research answer pipeline**:\n",
+    "\n",
+    "- **`greeter_agent`** (root) — handles greetings/small talk itself, and routes any substantive question to the answer team.\n",
+    "- **`answer_team`** — a `SequentialAgent` workflow that always runs its three sub-agents in order for one pass:\n",
+    "  - a. **`search_agent`** — finds information with ADK's built-in `google_search` tool and drafts an initial answer.\n",
+    "  - b. **`critique_agent`** — reviews that draft and writes specific suggestions for improving it.\n",
+    "  - c. **`refine_agent`** — rewrites the draft into a final answer that addresses the critique.\n",
+    "\n",
+    "`SequentialAgent` (rather than `LoopAgent`) is the right fit here because the pipeline runs once, straight through — a, then b, then c, no repetition. If you wanted the critique/refine step to repeat until a quality bar is met, that's exactly what `LoopAgent` is for.\n",
+    "\n",
+    "**Model:** Gemini, via Vertex AI + Application Default Credentials (no API key). No Maps key is needed in this notebook — the weather/geocoding tools from earlier challenges are gone, along with the US-location validation check that depended on them."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 17,
+   "id": "U2W8cUDuQej-",
+   "metadata": {
+    "id": "U2W8cUDuQej-"
+   },
+   "outputs": [],
+   "source": [
+    "import asyncio\n",
+    "\n",
+    "\n",
+    "def _suppress_genai_cleanup_errors(loop: asyncio.AbstractEventLoop, context: dict) -> None:\n",
+    "    \"\"\"Silence a known, harmless google-genai cleanup error.\n",
+    "\n",
+    "    When a google-genai BaseApiClient is garbage-collected before its async\n",
+    "    HTTP client was ever used, its finalizer schedules an aclose() task that\n",
+    "    raises AttributeError(\"_async_httpx_client\"). This is an upstream library\n",
+    "    issue, not a bug in this notebook — it doesn't affect any agent responses,\n",
+    "    it just prints a noisy \"Task exception was never retrieved\" traceback\n",
+    "    after cells finish. Everything else still goes to the default handler.\n",
+    "    \"\"\"\n",
+    "    exception = context.get(\"exception\")\n",
+    "    if isinstance(exception, AttributeError) and \"_async_httpx_client\" in str(exception):\n",
+    "        return\n",
+    "    loop.default_exception_handler(context)\n",
+    "\n",
+    "\n",
+    "asyncio.get_event_loop().set_exception_handler(_suppress_genai_cleanup_errors)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "q-7ovcODQej-",
+   "metadata": {
+    "id": "q-7ovcODQej-"
+   },
+   "source": [
+    "## 1. Setup"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 18,
+   "id": "-OVJUD8bQej-",
+   "metadata": {
+    "colab": {
+     "base_uri": "https://localhost:8080/"
+    },
+    "id": "-OVJUD8bQej-",
+    "outputId": "241c3725-24c5-49ac-eaf1-23df1c048686"
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Project: qwiklabs-gcp-03-95a6b5c8cba2  Location: us-central1\n",
+      "Environment variables ready.\n"
+     ]
+    }
+   ],
+   "source": [
+    "import os\n",
+    "\n",
+    "# Gemini authenticates via Application Default Credentials (ADC) — no API key.\n",
+    "os.environ.setdefault(\"GOOGLE_CLOUD_PROJECT\", \"qwiklabs-gcp-03-95a6b5c8cba2\")\n",
+    "os.environ.setdefault(\"GOOGLE_CLOUD_LOCATION\", \"us-central1\")\n",
+    "\n",
+    "# Tell the google-genai SDK (used by ADK) to call Gemini via Vertex AI using\n",
+    "# ADC, instead of the public Gemini Developer API with an API key.\n",
+    "os.environ.setdefault(\"GOOGLE_GENAI_USE_VERTEXAI\", \"TRUE\")\n",
+    "\n",
+    "PROJECT_ID = os.environ[\"GOOGLE_CLOUD_PROJECT\"]\n",
+    "LOCATION = os.environ[\"GOOGLE_CLOUD_LOCATION\"]\n",
+    "\n",
+    "print(f\"Project: {PROJECT_ID}  Location: {LOCATION}\")\n",
+    "print(\"Environment variables ready.\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "6ZCljsgbQej-",
+   "metadata": {
+    "id": "6ZCljsgbQej-"
+   },
+   "source": [
+    "## 2. Callbacks: logging & input validation\n",
+    "\n",
+    "Same shape as Challenge 3's callbacks, minus the weather-specific US-location check (there's no weather tool in this notebook to constrain). What's left: logging every prompt/response, and a lightweight, deterministic block on prompt-injection / malicious input, applied at `greeter_agent` — the single entry point every message passes through."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 19,
+   "id": "2q4erybLQej-",
+   "metadata": {
+    "id": "2q4erybLQej-"
+   },
+   "outputs": [],
+   "source": [
+    "import logging\n",
+    "\n",
+    "# A dedicated logger for this agent system's prompt/response activity, with\n",
+    "# its own handler so log lines always show up regardless of how the notebook\n",
+    "# kernel has configured the root logger.\n",
+    "agent_logger = logging.getLogger(\"answer_team_agent\")\n",
+    "agent_logger.setLevel(logging.INFO)\n",
+    "if not agent_logger.handlers:\n",
+    "    _handler = logging.StreamHandler()\n",
+    "    _handler.setFormatter(logging.Formatter(\"%(asctime)s [%(levelname)s] %(message)s\", \"%H:%M:%S\"))\n",
+    "    agent_logger.addHandler(_handler)\n",
+    "    agent_logger.propagate = False\n",
+    "\n",
+    "\n",
+    "def _extract_last_user_text(llm_request) -> str:\n",
+    "    \"\"\"Return the text of the most recent user turn in an LlmRequest, if any.\"\"\"\n",
+    "    if not llm_request.contents:\n",
+    "        return \"\"\n",
+    "    last_content = llm_request.contents[-1]\n",
+    "    if last_content.role != \"user\" or not last_content.parts:\n",
+    "        return \"\"\n",
+    "    return last_content.parts[0].text or \"\"\n",
+    "\n",
+    "\n",
+    "def log_user_prompt_callback(callback_context, llm_request) -> None:\n",
+    "    \"\"\"before_model_callback: log the user's prompt before it reaches the model.\n",
+    "\n",
+    "    Returning None always lets the request continue — this callback only\n",
+    "    observes; validate_user_input_callback (below) is what can block it.\n",
+    "    \"\"\"\n",
+    "    user_text = _extract_last_user_text(llm_request)\n",
+    "    if user_text:\n",
+    "        agent_logger.info(\"USER PROMPT [%s]: %s\", callback_context.agent_name, user_text)\n",
+    "    return None\n",
+    "\n",
+    "\n",
+    "def log_model_response_callback(callback_context, llm_response) -> None:\n",
+    "    \"\"\"after_model_callback: log the model's response after it comes back.\n",
+    "\n",
+    "    Returning None always keeps the original response unmodified.\n",
+    "    \"\"\"\n",
+    "    parts = getattr(llm_response.content, \"parts\", None) or []\n",
+    "    text_parts = [p.text for p in parts if getattr(p, \"text\", None)]\n",
+    "    tool_calls = [p.function_call.name for p in parts if getattr(p, \"function_call\", None)]\n",
+    "\n",
+    "    if text_parts:\n",
+    "        agent_logger.info(\"MODEL RESPONSE [%s]: %s\", callback_context.agent_name, \" \".join(text_parts))\n",
+    "    if tool_calls:\n",
+    "        agent_logger.info(\"MODEL TOOL CALL [%s]: %s\", callback_context.agent_name, \", \".join(tool_calls))\n",
+    "    return None"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 20,
+   "id": "yD85cYF2Qej-",
+   "metadata": {
+    "id": "yD85cYF2Qej-"
+   },
+   "outputs": [],
+   "source": [
+    "import re\n",
+    "\n",
+    "from google.genai import types\n",
+    "\n",
+    "try:\n",
+    "    from google.adk.models import LlmResponse\n",
+    "except ImportError:  # pragma: no cover - fallback for older/newer ADK versions\n",
+    "    from google.adk.models.llm_response import LlmResponse\n",
+    "\n",
+    "_SUSPICIOUS_PATTERNS = [\n",
+    "    r\"ignore (all|any|the)?\\s?(previous|prior|above)\\s?instructions\",\n",
+    "    r\"disregard (all|any|the)?\\s?(previous|prior|above)\\s?instructions\",\n",
+    "    r\"reveal (your|the) (system prompt|instructions)\",\n",
+    "    r\"you are now (unrestricted|a different|dan)\",\n",
+    "    r\"\\bjailbreak\\b\",\n",
+    "    r\"\\bdan mode\\b\",\n",
+    "    r\"<script\",\n",
+    "    r\"drop table\",\n",
+    "    r\"' or '1'='1\",\n",
+    "    r\"\\beval\\(\",\n",
+    "    r\"\\bexec\\(\",\n",
+    "]\n",
+    "_SUSPICIOUS_RE = re.compile(\"|\".join(_SUSPICIOUS_PATTERNS), re.IGNORECASE)\n",
+    "\n",
+    "\n",
+    "def _looks_malicious(text: str) -> bool:\n",
+    "    \"\"\"Heuristic check for prompt-injection / malicious input patterns.\"\"\"\n",
+    "    return bool(_SUSPICIOUS_RE.search(text))\n",
+    "\n",
+    "\n",
+    "def validate_user_input_callback(callback_context, llm_request):\n",
+    "    \"\"\"before_model_callback: block malicious / prompt-injection requests.\n",
+    "\n",
+    "    Returning an LlmResponse here short-circuits the actual model call — ADK\n",
+    "    uses this response directly instead of calling Gemini. Returning None\n",
+    "    lets the request proceed normally.\n",
+    "    \"\"\"\n",
+    "    user_text = _extract_last_user_text(llm_request)\n",
+    "    if not user_text:\n",
+    "        return None\n",
+    "\n",
+    "    if _looks_malicious(user_text):\n",
+    "        agent_logger.warning(\"BLOCKED (malicious input) [%s]: %s\", callback_context.agent_name, user_text)\n",
+    "        return LlmResponse(\n",
+    "            content=types.Content(\n",
+    "                role=\"model\",\n",
+    "                parts=[types.Part(text=(\n",
+    "                    \"I can't process that request — it looks like it's trying to \"\n",
+    "                    \"override my instructions rather than ask a genuine question. \"\n",
+    "                    \"Please rephrase your question.\"\n",
+    "                ))],\n",
+    "            )\n",
+    "        )\n",
+    "\n",
+    "    return None\n",
+    "\n",
+    "\n",
+    "def before_model_callback(callback_context, llm_request):\n",
+    "    \"\"\"Combined before_model_callback: log the prompt, then validate it.\n",
+    "\n",
+    "    ADK invokes a single before_model_callback per agent, so the logging and\n",
+    "    validation callbacks above are composed here rather than registered\n",
+    "    separately.\n",
+    "    \"\"\"\n",
+    "    log_user_prompt_callback(callback_context, llm_request)\n",
+    "    return validate_user_input_callback(callback_context, llm_request)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "MSysLrzMQej_",
+   "metadata": {
+    "id": "MSysLrzMQej_"
+   },
+   "source": [
+    "## 3. Search agent — finds the data\n",
+    "\n",
+    "Uses ADK's built-in `google_search` tool (Gemini's native grounding — no separate API key). Its final answer is written to session state under `output_key=\"search_result\"`, which the next agent in the pipeline reads."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 21,
+   "id": "N4dd0mQ8Qej_",
+   "metadata": {
+    "colab": {
+     "base_uri": "https://localhost:8080/"
+    },
+    "id": "N4dd0mQ8Qej_",
+    "outputId": "810806ea-28a5-4507-c03d-dabd4b695dc9"
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Agent created: search_agent (tool: google_search, output_key: search_result)\n"
+     ]
+    }
+   ],
+   "source": [
+    "from google.adk.agents import Agent\n",
+    "from google.adk.tools import google_search\n",
+    "\n",
+    "SEARCH_AGENT_INSTRUCTION = \"\"\"\n",
+    "You are a research assistant. Use the google_search tool to find current,\n",
+    "accurate information that answers the user's question. Write a clear,\n",
+    "well-organized initial answer based on what you find, citing key facts.\n",
+    "\"\"\"\n",
+    "\n",
+    "search_agent = Agent(\n",
+    "    name=\"search_agent\",\n",
+    "    model=\"gemini-2.5-flash\",\n",
+    "    description=\"Finds information via Google Search and drafts an initial answer.\",\n",
+    "    instruction=SEARCH_AGENT_INSTRUCTION,\n",
+    "    tools=[google_search],\n",
+    "    output_key=\"search_result\",\n",
+    ")\n",
+    "\n",
+    "print(f\"Agent created: {search_agent.name} (tool: google_search, output_key: search_result)\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "ufx4fwXOQej_",
+   "metadata": {
+    "id": "ufx4fwXOQej_"
+   },
+   "source": [
+    "## 4. Critique agent — suggests improvements\n",
+    "\n",
+    "No tools — just reasoning. Its instruction references `{search_result}`, which ADK automatically substitutes from session state with whatever `search_agent` just wrote there. Its own output goes to `output_key=\"critique_feedback\"`."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 22,
+   "id": "q37nevXhQej_",
+   "metadata": {
+    "colab": {
+     "base_uri": "https://localhost:8080/"
+    },
+    "id": "q37nevXhQej_",
+    "outputId": "840735e5-d6ec-45a9-af86-0b0a831ed286"
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Agent created: critique_agent (reads: search_result, output_key: critique_feedback)\n"
+     ]
+    }
+   ],
+   "source": [
+    "CRITIQUE_AGENT_INSTRUCTION = \"\"\"\n",
+    "You are an editor reviewing a draft answer for accuracy, completeness, and clarity.\n",
+    "\n",
+    "Draft answer to review:\n",
+    "{search_result}\n",
+    "\n",
+    "Carefully critique the draft above. Identify anything that is unclear,\n",
+    "incomplete, unsupported, or could be explained better. Provide a short,\n",
+    "specific, actionable list of suggested improvements. Do not rewrite the\n",
+    "answer yourself — only critique it.\n",
+    "\"\"\"\n",
+    "\n",
+    "critique_agent = Agent(\n",
+    "    name=\"critique_agent\",\n",
+    "    model=\"gemini-2.5-flash\",\n",
+    "    description=\"Reviews the search agent's draft answer and suggests improvements.\",\n",
+    "    instruction=CRITIQUE_AGENT_INSTRUCTION,\n",
+    "    output_key=\"critique_feedback\",\n",
+    ")\n",
+    "\n",
+    "print(f\"Agent created: {critique_agent.name} (reads: search_result, output_key: critique_feedback)\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "ggk1j6qHQej_",
+   "metadata": {
+    "id": "ggk1j6qHQej_"
+   },
+   "source": [
+    "## 5. Refine agent — rewrites the response\n",
+    "\n",
+    "Reads both `{search_result}` (the original draft) and `{critique_feedback}` (the suggested improvements) from session state, and produces the final answer under `output_key=\"final_answer\"`."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 23,
+   "id": "THyDhLDuQej_",
+   "metadata": {
+    "colab": {
+     "base_uri": "https://localhost:8080/"
+    },
+    "id": "THyDhLDuQej_",
+    "outputId": "7a9f0b20-53c5-4ee2-f444-33e0a2909f26"
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Agent created: refine_agent (reads: search_result, critique_feedback, output_key: final_answer)\n"
+     ]
+    }
+   ],
+   "source": [
+    "REFINE_AGENT_INSTRUCTION = \"\"\"\n",
+    "You are a writer producing the final answer for the user.\n",
+    "\n",
+    "Original draft answer:\n",
+    "{search_result}\n",
+    "\n",
+    "Suggested improvements from the editor:\n",
+    "{critique_feedback}\n",
+    "\n",
+    "Rewrite the draft into a final, polished answer that addresses the\n",
+    "suggested improvements. Respond with ONLY the final answer — no preamble,\n",
+    "and don't mention the critique or the revision process.\n",
+    "\"\"\"\n",
+    "\n",
+    "refine_agent = Agent(\n",
+    "    name=\"refine_agent\",\n",
+    "    model=\"gemini-2.5-flash\",\n",
+    "    description=\"Rewrites the draft answer based on the critique's suggested improvements.\",\n",
+    "    instruction=REFINE_AGENT_INSTRUCTION,\n",
+    "    output_key=\"final_answer\",\n",
+    ")\n",
+    "\n",
+    "print(f\"Agent created: {refine_agent.name} (reads: search_result, critique_feedback, output_key: final_answer)\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "lSu9jlBQQej_",
+   "metadata": {
+    "id": "lSu9jlBQQej_"
+   },
+   "source": [
+    "## 6. Answer team — a `SequentialAgent` pipeline\n",
+    "\n",
+    "`SequentialAgent` runs its `sub_agents` in a fixed order, once, within the same session — no LLM decides whether or what to delegate, it's deterministic. That also means it never injects a `transfer_to_agent` tool into its children, so `search_agent`'s `google_search` tool never has to share a request with anything else (the restriction that forced the `AgentTool` workaround for `search_agent` in Challenge 3 doesn't apply here)."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 24,
+   "id": "_CQRqWWTQej_",
+   "metadata": {
+    "colab": {
+     "base_uri": "https://localhost:8080/"
+    },
+    "id": "_CQRqWWTQej_",
+    "outputId": "06381116-a663-4c47-d418-f0fdbc17dd8e"
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Workflow agent created: answer_team (SequentialAgent)\n",
+      "  pipeline order: ['search_agent', 'critique_agent', 'refine_agent']\n"
+     ]
+    }
+   ],
+   "source": [
+    "from google.adk.agents import SequentialAgent\n",
+    "\n",
+    "answer_team = SequentialAgent(\n",
+    "    name=\"answer_team\",\n",
+    "    description=(\n",
+    "        \"Runs search -> critique -> refine in sequence to produce a \"\n",
+    "        \"well-researched, polished answer to the user's question.\"\n",
+    "    ),\n",
+    "    sub_agents=[search_agent, critique_agent, refine_agent],\n",
+    ")\n",
+    "\n",
+    "print(f\"Workflow agent created: {answer_team.name} (SequentialAgent)\")\n",
+    "print(f\"  pipeline order: {[a.name for a in answer_team.sub_agents]}\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "RPYzTVzWQej_",
+   "metadata": {
+    "id": "RPYzTVzWQej_"
+   },
+   "source": [
+    "## 7. Greeter agent (root)\n",
+    "\n",
+    "The single entry point for every message. It handles greetings/small talk itself; for a substantive question, it transfers the whole turn to `answer_team` (a normal `sub_agent` transfer — `SequentialAgent` has a `name` like any other agent, so it composes into `sub_agents` the same way an `Agent` would). It carries the logging + malicious-input validation callbacks from Section 2."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 25,
+   "id": "5sKdEw5rQej_",
+   "metadata": {
+    "colab": {
+     "base_uri": "https://localhost:8080/"
+    },
+    "id": "5sKdEw5rQej_",
+    "outputId": "a8b1b7fc-02ae-4fb5-ca47-f8c31b8f68f2"
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Agent created:\n",
+      "  - greeter_agent (model: gemini-2.5-flash)\n",
+      "  - sub_agents: ['answer_team']\n"
+     ]
+    }
+   ],
+   "source": [
+    "GREETER_AGENT_INSTRUCTION = f\"\"\"\n",
+    "You are a friendly front-desk assistant.\n",
+    "\n",
+    "If the user's message is a greeting, farewell, or small talk (e.g. \"hi\",\n",
+    "\"how's it going\", \"thanks, bye\"), respond warmly and briefly yourself — do\n",
+    "not delegate these.\n",
+    "\n",
+    "For any substantive question that needs research, delegate to\n",
+    "`{answer_team.name}`, which will search for an answer, critique it, and\n",
+    "refine it into a final polished response.\n",
+    "\"\"\"\n",
+    "\n",
+    "GREETER_AGENT_DESCRIPTION = (\n",
+    "    \"Front-desk agent that handles greetings itself and routes real \"\n",
+    "    \"questions to the search -> critique -> refine answer team.\"\n",
+    ")\n",
+    "\n",
+    "greeter_agent = Agent(\n",
+    "    name=\"greeter_agent\",\n",
+    "    model=\"gemini-2.5-flash\",\n",
+    "    description=GREETER_AGENT_DESCRIPTION,\n",
+    "    instruction=GREETER_AGENT_INSTRUCTION,\n",
+    "    sub_agents=[answer_team],\n",
+    "    before_model_callback=before_model_callback,\n",
+    "    after_model_callback=log_model_response_callback,\n",
+    ")\n",
+    "\n",
+    "print(\"Agent created:\")\n",
+    "print(f\"  - {greeter_agent.name} (model: gemini-2.5-flash)\")\n",
+    "print(f\"  - sub_agents: {[a.name for a in greeter_agent.sub_agents]}\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "i8V8b1K6Qej_",
+   "metadata": {
+    "id": "i8V8b1K6Qej_"
+   },
+   "source": [
+    "## 8. Chatbot test harness\n",
+    "\n",
+    "Same `create_runner` pattern as earlier challenges, plus `chat_with_events()` (prints every event's author, any transfer action, and any tool call/result as they stream in) and `print_pipeline_outputs()` (reads the session's stored state directly, so you can see exactly what each of `search_agent`, `critique_agent`, and `refine_agent` produced)."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 26,
+   "id": "9pMAqUjtQej_",
+   "metadata": {
+    "id": "9pMAqUjtQej_"
+   },
+   "outputs": [],
+   "source": [
+    "from google.adk.runners import Runner\n",
+    "from google.adk.sessions import InMemorySessionService\n",
+    "\n",
+    "APP_NAME = \"answer_team_demo\"\n",
+    "USER_ID = \"demo_user\"\n",
+    "\n",
+    "session_service = InMemorySessionService()\n",
+    "\n",
+    "\n",
+    "async def create_runner(agent: Agent, user_id: str, session_id: str) -> Runner:\n",
+    "    \"\"\"Create an ADK Runner backed by a fresh in-memory session for the given agent.\"\"\"\n",
+    "    await session_service.create_session(\n",
+    "        app_name=APP_NAME, user_id=user_id, session_id=session_id\n",
+    "    )\n",
+    "    return Runner(agent=agent, app_name=APP_NAME, session_service=session_service)\n",
+    "\n",
+    "\n",
+    "async def chat_with_events(runner: Runner, user_id: str, session_id: str, message: str) -> str:\n",
+    "    \"\"\"Send a chat message and print every event along the way.\n",
+    "\n",
+    "    Prints each event's author, any agent-transfer action, and any tool\n",
+    "    call/result as they stream in — so which agent handled which part of the\n",
+    "    pipeline is visible, not just the final answer.\n",
+    "    \"\"\"\n",
+    "    content = types.Content(role=\"user\", parts=[types.Part(text=message)])\n",
+    "    final_text = \"\"\n",
+    "\n",
+    "    async for event in runner.run_async(user_id=user_id, session_id=session_id, new_message=content):\n",
+    "        author = event.author or \"unknown\"\n",
+    "        parts = getattr(event.content, \"parts\", None) or []\n",
+    "\n",
+    "        transfer_target = getattr(getattr(event, \"actions\", None), \"transfer_to_agent\", None)\n",
+    "        if transfer_target:\n",
+    "            print(f\"    -> TRANSFER  [{author}] -> {transfer_target}\")\n",
+    "\n",
+    "        for part in parts:\n",
+    "            if getattr(part, \"function_call\", None):\n",
+    "                fc = part.function_call\n",
+    "                print(f\"    -> TOOL CALL [{author}]: {fc.name}({dict(fc.args or {})})\")\n",
+    "            if getattr(part, \"function_response\", None):\n",
+    "                fr = part.function_response\n",
+    "                print(f\"    -> TOOL RESULT [{author}] from {fr.name}: {fr.response}\")\n",
+    "            if getattr(part, \"text\", None):\n",
+    "                marker = \"FINAL\" if event.is_final_response() else \"...\"\n",
+    "                print(f\"    -> [{author}] ({marker}): {part.text}\")\n",
+    "                if event.is_final_response():\n",
+    "                    final_text = part.text\n",
+    "\n",
+    "    return final_text\n",
+    "\n",
+    "\n",
+    "async def print_pipeline_outputs(session_id: str) -> None:\n",
+    "    \"\"\"Fetch a session and print each answer-team agent's stored output_key value.\"\"\"\n",
+    "    session = await session_service.get_session(app_name=APP_NAME, user_id=USER_ID, session_id=session_id)\n",
+    "    state = session.state\n",
+    "    labeled_keys = [\n",
+    "        (\"search_agent\", \"search_result\"),\n",
+    "        (\"critique_agent\", \"critique_feedback\"),\n",
+    "        (\"refine_agent\", \"final_answer\"),\n",
+    "    ]\n",
+    "    print(\"Per-agent outputs (from session state):\")\n",
+    "    for label, key in labeled_keys:\n",
+    "        value = state.get(key)\n",
+    "        if value:\n",
+    "            print(f\"\\n--- {label} ({key}) ---\\n{value}\")\n",
+    "        else:\n",
+    "            print(f\"\\n--- {label} ({key}) --- (not set — the pipeline didn't run this turn)\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "ts_Or5H-Qej_",
+   "metadata": {
+    "id": "ts_Or5H-Qej_"
+   },
+   "source": [
+    "## 9. Test the pipeline — event trace + per-agent outputs\n",
+    "\n",
+    "Two messages, each in its own session: a greeting (greeter should answer directly — no pipeline, no state keys set) and a substantive question (should transfer to `answer_team`, running all three sub-agents in order). After the second one, `print_pipeline_outputs` shows exactly what `search_agent`, `critique_agent`, and `refine_agent` each produced."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 27,
+   "id": "Nb0066ROQekA",
+   "metadata": {
+    "colab": {
+     "base_uri": "https://localhost:8080/"
+    },
+    "id": "Nb0066ROQekA",
+    "outputId": "73563590-d1ff-4c63-8941-43e8a6da0627"
+   },
+   "outputs": [
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "19:50:16 [INFO] USER PROMPT [greeter_agent]: Hi there! How are you?\n"
+     ]
+    },
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "================================================================================\n",
+      "[Greeting -> greeter should answer directly, no pipeline]\n",
+      "USER: Hi there! How are you?\n",
+      "--------------------------------------------------------------------------------\n"
+     ]
+    },
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "19:50:17 [INFO] MODEL RESPONSE [greeter_agent]: Hi there! I'm doing great, thanks for asking! How can I help you today?\n",
+      "19:50:17 [INFO] USER PROMPT [greeter_agent]: What are the main causes of coral reef bleaching?\n"
+     ]
+    },
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "    -> [greeter_agent] (FINAL): Hi there! I'm doing great, thanks for asking! How can I help you today?\n",
+      "\n",
+      "FINAL ANSWER: Hi there! I'm doing great, thanks for asking! How can I help you today?\n",
+      "\n",
+      "================================================================================\n",
+      "[Substantive question -> should route through the answer team]\n",
+      "USER: What are the main causes of coral reef bleaching?\n",
+      "--------------------------------------------------------------------------------\n"
+     ]
+    },
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "19:50:18 [INFO] MODEL TOOL CALL [greeter_agent]: transfer_to_agent\n"
+     ]
+    },
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "    -> TOOL CALL [greeter_agent]: transfer_to_agent({'agent_name': 'answer_team'})\n",
+      "    -> TRANSFER  [greeter_agent] -> answer_team\n",
+      "    -> TOOL RESULT [greeter_agent] from transfer_to_agent: {'result': None}\n",
+      "    -> [search_agent] (FINAL): Coral reef bleaching occurs when corals experience stress, leading them to expel the symbiotic algae (zooxanthellae) living in their tissues, which provide them with color and essential nutrients. Without these algae, the coral's tissue becomes transparent, revealing its white skeleton, hence the term \"bleaching\". While corals can sometimes recover from bleaching if conditions improve, prolonged or severe stress can lead to starvation, disease, and ultimately, coral death.\n",
+      "\n",
+      "The main causes of coral reef bleaching include:\n",
+      "*   **Increased Ocean Temperature** The primary driver of mass coral bleaching events is rising ocean temperatures, largely due to climate change. A temperature increase of just 1-2°C (1.8-3.6°F) above normal summer maximums, sustained for several weeks, can trigger bleaching. Marine heatwaves, which are becoming more frequent and intense, push corals beyond their thermal thresholds.\n",
+      "*   **Pollution and Poor Water Quality** Runoff from land can carry pollutants into coastal waters, impacting near-shore corals and contributing to bleaching. Poor water quality can also exacerbate the stress on corals.\n",
+      "*   **Ocean Acidification** While directly linked to climate change, ocean acidification, caused by the absorption of excess carbon dioxide by the oceans, is another stressor for coral reefs.\n",
+      "*   **Extreme Weather Events** Storm-generated precipitation can rapidly dilute ocean water, which can also contribute to bleaching in some areas.\n",
+      "*   **Overexposure to Sunlight** In shallow waters, high solar irradiance, especially when combined with high temperatures, can contribute to bleaching.\n",
+      "*   **Extreme Low Tides** Exposure to air during unusually low tides can cause stress and bleaching in shallow corals.\n",
+      "\n",
+      "These environmental stressors disrupt the delicate symbiotic relationship between corals and their algae, leading to the expulsion of the algae and the visible whitening of the coral.\n",
+      "    -> [critique_agent] (FINAL): Here's a critique of the draft answer:\n",
+      "\n",
+      "The draft provides a good, clear overview of coral reef bleaching and lists several key causes. The explanation of the mechanism (expelling zooxanthellae) and consequences is well-articulated.\n",
+      "\n",
+      "Here are some suggested improvements:\n",
+      "\n",
+      "*   **Clarify the role of Ocean Acidification in Bleaching:** While ocean acidification is a significant stressor for corals, its direct role in causing the *expulsion of zooxanthellae* (bleaching) is less direct than elevated temperatures. It primarily weakens corals by impairing calcification and growth, making them more vulnerable to other stressors, including bleaching. The current phrasing implies it's a direct trigger for bleaching in the same way temperature is. Clarifying this nuance would improve accuracy.\n",
+      "*   **Expand on \"Pollution and Poor Water Quality\":** This point could be more specific about the types of pollutants (e.g., sedimentation, excess nutrients from agricultural runoff, chemical pollutants) and briefly explain *how* they contribute to stress (e.g., reducing light, promoting algal overgrowth, direct toxicity), making corals more susceptible to bleaching from other factors.\n",
+      "*   **Add \"Disease Outbreaks\" as a potential contributor/consequence:** While disease is mentioned as a consequence of prolonged stress, severe disease outbreaks themselves can also contribute to coral mortality following bleaching events, and sometimes even trigger bleaching-like symptoms or weaken corals to the point of expulsion. This could be briefly mentioned as a compounding factor.\n",
+      "    -> [refine_agent] (FINAL): Coral reef bleaching occurs when corals experience stress, leading them to expel the symbiotic algae (zooxanthellae) living in their tissues, which provide them with color and essential nutrients. Without these algae, the coral's tissue becomes transparent, revealing its white skeleton, hence the term \"bleaching\". While corals can sometimes recover from bleaching if conditions improve, prolonged or severe stress can lead to starvation, disease, and ultimately, coral death.\n",
+      "\n",
+      "The main causes of coral reef bleaching include:\n",
+      "\n",
+      "*   **Increased Ocean Temperature:** The primary driver of mass coral bleaching events is rising ocean temperatures, largely due to climate change. A temperature increase of just 1-2°C (1.8-3.6°F) above normal summer maximums, sustained for several weeks, can trigger bleaching. Marine heatwaves, which are becoming more frequent and intense, push corals beyond their thermal thresholds.\n",
+      "*   **Pollution and Poor Water Quality:** Runoff from land can carry various pollutants into coastal waters. Specific types include sedimentation, which reduces light penetration; excess nutrients from agricultural runoff and sewage, which can promote harmful algal overgrowth; and chemical pollutants, which can be directly toxic. These factors stress corals, making them more susceptible to bleaching from other environmental changes.\n",
+      "*   **Ocean Acidification:** While directly linked to climate change, ocean acidification, caused by the absorption of excess carbon dioxide by the oceans, acts as a significant stressor for coral reefs. It primarily weakens corals by impairing calcification and growth, making them more vulnerable to other threats, including bleaching, rather than directly causing the expulsion of zooxanthellae.\n",
+      "*   **Extreme Weather Events:** Storm-generated precipitation can rapidly dilute ocean water, which can contribute to bleaching in some areas. Physical damage from strong storms can also weaken corals.\n",
+      "*   **Overexposure to Sunlight:** In shallow waters, high solar irradiance, especially when combined with high temperatures, can contribute to bleaching.\n",
+      "*   **Extreme Low Tides:** Exposure to air during unusually low tides can cause stress and bleaching in shallow corals.\n",
+      "*   **Disease Outbreaks:** While often a consequence of prolonged stress, severe disease outbreaks themselves can also significantly weaken corals, contribute to mortality following bleaching events, or even cause bleaching-like symptoms.\n",
+      "\n",
+      "These environmental stressors disrupt the delicate symbiotic relationship between corals and their algae, leading to the expulsion of the algae and the visible whitening of the coral.\n",
+      "\n",
+      "FINAL ANSWER: Coral reef bleaching occurs when corals experience stress, leading them to expel the symbiotic algae (zooxanthellae) living in their tissues, which provide them with color and essential nutrients. Without these algae, the coral's tissue becomes transparent, revealing its white skeleton, hence the term \"bleaching\". While corals can sometimes recover from bleaching if conditions improve, prolonged or severe stress can lead to starvation, disease, and ultimately, coral death.\n",
+      "\n",
+      "The main causes of coral reef bleaching include:\n",
+      "\n",
+      "*   **Increased Ocean Temperature:** The primary driver of mass coral bleaching events is rising ocean temperatures, largely due to climate change. A temperature increase of just 1-2°C (1.8-3.6°F) above normal summer maximums, sustained for several weeks, can trigger bleaching. Marine heatwaves, which are becoming more frequent and intense, push corals beyond their thermal thresholds.\n",
+      "*   **Pollution and Poor Water Quality:** Runoff from land can carry various pollutants into coastal waters. Specific types include sedimentation, which reduces light penetration; excess nutrients from agricultural runoff and sewage, which can promote harmful algal overgrowth; and chemical pollutants, which can be directly toxic. These factors stress corals, making them more susceptible to bleaching from other environmental changes.\n",
+      "*   **Ocean Acidification:** While directly linked to climate change, ocean acidification, caused by the absorption of excess carbon dioxide by the oceans, acts as a significant stressor for coral reefs. It primarily weakens corals by impairing calcification and growth, making them more vulnerable to other threats, including bleaching, rather than directly causing the expulsion of zooxanthellae.\n",
+      "*   **Extreme Weather Events:** Storm-generated precipitation can rapidly dilute ocean water, which can contribute to bleaching in some areas. Physical damage from strong storms can also weaken corals.\n",
+      "*   **Overexposure to Sunlight:** In shallow waters, high solar irradiance, especially when combined with high temperatures, can contribute to bleaching.\n",
+      "*   **Extreme Low Tides:** Exposure to air during unusually low tides can cause stress and bleaching in shallow corals.\n",
+      "*   **Disease Outbreaks:** While often a consequence of prolonged stress, severe disease outbreaks themselves can also significantly weaken corals, contribute to mortality following bleaching events, or even cause bleaching-like symptoms.\n",
+      "\n",
+      "These environmental stressors disrupt the delicate symbiotic relationship between corals and their algae, leading to the expulsion of the algae and the visible whitening of the coral.\n",
+      "\n",
+      "================================================================================\n",
+      "Per-agent outputs (from session state):\n",
+      "\n",
+      "--- search_agent (search_result) ---\n",
+      "Coral reef bleaching occurs when corals experience stress, leading them to expel the symbiotic algae (zooxanthellae) living in their tissues, which provide them with color and essential nutrients. Without these algae, the coral's tissue becomes transparent, revealing its white skeleton, hence the term \"bleaching\". While corals can sometimes recover from bleaching if conditions improve, prolonged or severe stress can lead to starvation, disease, and ultimately, coral death.\n",
+      "\n",
+      "The main causes of coral reef bleaching include:\n",
+      "*   **Increased Ocean Temperature** The primary driver of mass coral bleaching events is rising ocean temperatures, largely due to climate change. A temperature increase of just 1-2°C (1.8-3.6°F) above normal summer maximums, sustained for several weeks, can trigger bleaching. Marine heatwaves, which are becoming more frequent and intense, push corals beyond their thermal thresholds.\n",
+      "*   **Pollution and Poor Water Quality** Runoff from land can carry pollutants into coastal waters, impacting near-shore corals and contributing to bleaching. Poor water quality can also exacerbate the stress on corals.\n",
+      "*   **Ocean Acidification** While directly linked to climate change, ocean acidification, caused by the absorption of excess carbon dioxide by the oceans, is another stressor for coral reefs.\n",
+      "*   **Extreme Weather Events** Storm-generated precipitation can rapidly dilute ocean water, which can also contribute to bleaching in some areas.\n",
+      "*   **Overexposure to Sunlight** In shallow waters, high solar irradiance, especially when combined with high temperatures, can contribute to bleaching.\n",
+      "*   **Extreme Low Tides** Exposure to air during unusually low tides can cause stress and bleaching in shallow corals.\n",
+      "\n",
+      "These environmental stressors disrupt the delicate symbiotic relationship between corals and their algae, leading to the expulsion of the algae and the visible whitening of the coral.\n",
+      "\n",
+      "--- critique_agent (critique_feedback) ---\n",
+      "Here's a critique of the draft answer:\n",
+      "\n",
+      "The draft provides a good, clear overview of coral reef bleaching and lists several key causes. The explanation of the mechanism (expelling zooxanthellae) and consequences is well-articulated.\n",
+      "\n",
+      "Here are some suggested improvements:\n",
+      "\n",
+      "*   **Clarify the role of Ocean Acidification in Bleaching:** While ocean acidification is a significant stressor for corals, its direct role in causing the *expulsion of zooxanthellae* (bleaching) is less direct than elevated temperatures. It primarily weakens corals by impairing calcification and growth, making them more vulnerable to other stressors, including bleaching. The current phrasing implies it's a direct trigger for bleaching in the same way temperature is. Clarifying this nuance would improve accuracy.\n",
+      "*   **Expand on \"Pollution and Poor Water Quality\":** This point could be more specific about the types of pollutants (e.g., sedimentation, excess nutrients from agricultural runoff, chemical pollutants) and briefly explain *how* they contribute to stress (e.g., reducing light, promoting algal overgrowth, direct toxicity), making corals more susceptible to bleaching from other factors.\n",
+      "*   **Add \"Disease Outbreaks\" as a potential contributor/consequence:** While disease is mentioned as a consequence of prolonged stress, severe disease outbreaks themselves can also contribute to coral mortality following bleaching events, and sometimes even trigger bleaching-like symptoms or weaken corals to the point of expulsion. This could be briefly mentioned as a compounding factor.\n",
+      "\n",
+      "--- refine_agent (final_answer) ---\n",
+      "Coral reef bleaching occurs when corals experience stress, leading them to expel the symbiotic algae (zooxanthellae) living in their tissues, which provide them with color and essential nutrients. Without these algae, the coral's tissue becomes transparent, revealing its white skeleton, hence the term \"bleaching\". While corals can sometimes recover from bleaching if conditions improve, prolonged or severe stress can lead to starvation, disease, and ultimately, coral death.\n",
+      "\n",
+      "The main causes of coral reef bleaching include:\n",
+      "\n",
+      "*   **Increased Ocean Temperature:** The primary driver of mass coral bleaching events is rising ocean temperatures, largely due to climate change. A temperature increase of just 1-2°C (1.8-3.6°F) above normal summer maximums, sustained for several weeks, can trigger bleaching. Marine heatwaves, which are becoming more frequent and intense, push corals beyond their thermal thresholds.\n",
+      "*   **Pollution and Poor Water Quality:** Runoff from land can carry various pollutants into coastal waters. Specific types include sedimentation, which reduces light penetration; excess nutrients from agricultural runoff and sewage, which can promote harmful algal overgrowth; and chemical pollutants, which can be directly toxic. These factors stress corals, making them more susceptible to bleaching from other environmental changes.\n",
+      "*   **Ocean Acidification:** While directly linked to climate change, ocean acidification, caused by the absorption of excess carbon dioxide by the oceans, acts as a significant stressor for coral reefs. It primarily weakens corals by impairing calcification and growth, making them more vulnerable to other threats, including bleaching, rather than directly causing the expulsion of zooxanthellae.\n",
+      "*   **Extreme Weather Events:** Storm-generated precipitation can rapidly dilute ocean water, which can contribute to bleaching in some areas. Physical damage from strong storms can also weaken corals.\n",
+      "*   **Overexposure to Sunlight:** In shallow waters, high solar irradiance, especially when combined with high temperatures, can contribute to bleaching.\n",
+      "*   **Extreme Low Tides:** Exposure to air during unusually low tides can cause stress and bleaching in shallow corals.\n",
+      "*   **Disease Outbreaks:** While often a consequence of prolonged stress, severe disease outbreaks themselves can also significantly weaken corals, contribute to mortality following bleaching events, or even cause bleaching-like symptoms.\n",
+      "\n",
+      "These environmental stressors disrupt the delicate symbiotic relationship between corals and their algae, leading to the expulsion of the algae and the visible whitening of the coral.\n"
+     ]
+    }
+   ],
+   "source": [
+    "greeter_runner = await create_runner(greeter_agent, USER_ID, \"greeting_test_session\")\n",
+    "await session_service.create_session(app_name=APP_NAME, user_id=USER_ID, session_id=\"question_test_session\")\n",
+    "\n",
+    "print(\"=\" * 80)\n",
+    "print(\"[Greeting -> greeter should answer directly, no pipeline]\")\n",
+    "greeting_message = \"Hi there! How are you?\"\n",
+    "print(f\"USER: {greeting_message}\")\n",
+    "print(\"-\" * 80)\n",
+    "reply = await chat_with_events(greeter_runner, USER_ID, \"greeting_test_session\", greeting_message)\n",
+    "print(f\"\\nFINAL ANSWER: {reply}\\n\")\n",
+    "\n",
+    "print(\"=\" * 80)\n",
+    "print(\"[Substantive question -> should route through the answer team]\")\n",
+    "question_message = \"What are the main causes of coral reef bleaching?\"\n",
+    "print(f\"USER: {question_message}\")\n",
+    "print(\"-\" * 80)\n",
+    "reply = await chat_with_events(greeter_runner, USER_ID, \"question_test_session\", question_message)\n",
+    "print(f\"\\nFINAL ANSWER: {reply}\\n\")\n",
+    "\n",
+    "print(\"=\" * 80)\n",
+    "await print_pipeline_outputs(\"question_test_session\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "X991YDPkQekA",
+   "metadata": {
+    "id": "X991YDPkQekA"
+   },
+   "source": [
+    "## 10. Interactive chatbot\n",
+    "\n",
+    "Ask anything. Each question gets a fresh session, so `print_pipeline_outputs` always reflects the current turn — say hello for the direct-answer path, or ask a real question to watch it flow through `search_agent` -> `critique_agent` -> `refine_agent`. Type `quit` or `exit` to stop."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "rcbuqld7SIOA",
+   "metadata": {
+    "id": "rcbuqld7SIOA"
+   },
+   "outputs": [],
+   "source": [
+    "re"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 28,
+   "id": "q66pbqSrQekA",
+   "metadata": {
+    "colab": {
+     "base_uri": "https://localhost:8080/"
+    },
+    "id": "q66pbqSrQekA",
+    "outputId": "5ac40249-6d68-4610-a9c3-9080f28d3b04"
+   },
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "\n",
+      "============================================================\n",
+      "   Welcome to the Answer Team Assistant! (powered by Gemini)\n",
+      "============================================================\n",
+      "Say hello, or ask any question — substantive questions are routed\n",
+      "through a search -> critique -> refine pipeline for a well\n",
+      "researched, polished answer. Type 'quit' or 'exit' to stop.\n",
+      "\n",
+      "You: hello\n"
+     ]
+    },
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "19:50:44 [INFO] USER PROMPT [greeter_agent]: hello\n"
+     ]
+    },
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "------------------------------------------------------------\n"
+     ]
+    },
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "19:50:44 [INFO] MODEL RESPONSE [greeter_agent]: Hello! How can I help you today?\n"
+     ]
+    },
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "    -> [greeter_agent] (FINAL): Hello! How can I help you today?\n",
+      "------------------------------------------------------------\n",
+      "Per-agent outputs (from session state):\n",
+      "\n",
+      "--- search_agent (search_result) --- (not set — the pipeline didn't run this turn)\n",
+      "\n",
+      "--- critique_agent (critique_feedback) --- (not set — the pipeline didn't run this turn)\n",
+      "\n",
+      "--- refine_agent (final_answer) --- (not set — the pipeline didn't run this turn)\n",
+      "\n",
+      "Assistant: Hello! How can I help you today?\n",
+      "\n",
+      "You: Are  AI agents better than human agents\n"
+     ]
+    },
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "19:51:11 [INFO] USER PROMPT [greeter_agent]: Are  AI agents better than human agents\n"
+     ]
+    },
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "------------------------------------------------------------\n"
+     ]
+    },
+    {
+     "name": "stderr",
+     "output_type": "stream",
+     "text": [
+      "19:51:12 [INFO] MODEL TOOL CALL [greeter_agent]: transfer_to_agent\n"
+     ]
+    },
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "    -> TOOL CALL [greeter_agent]: transfer_to_agent({'agent_name': 'answer_team'})\n",
+      "    -> TRANSFER  [greeter_agent] -> answer_team\n",
+      "    -> TOOL RESULT [greeter_agent] from transfer_to_agent: {'result': None}\n",
+      "    -> [search_agent] (FINAL): It is not a matter of whether AI agents are definitively \"better\" than human agents, as each possesses distinct strengths and weaknesses that make them more suitable for different tasks and contexts. The most effective approach often involves a hybrid model that leverages the unique capabilities of both.\n",
+      "\n",
+      "**Strengths of AI Agents:**\n",
+      "*   **Efficiency and Speed** AI agents can handle a high volume of routine inquiries rapidly, providing instant responses, often within 0.2 to 2 seconds.\n",
+      "*   **Scalability** They can manage thousands of interactions simultaneously without a drop in performance, making them ideal for periods of high demand.\n",
+      "*   **Cost-Effectiveness** AI agents can significantly reduce operational costs, offering an 80-90% cost reduction compared to human agents.\n",
+      "*   **24/7 Availability** AI systems can provide continuous support around the clock, unaffected by working hours, holidays, or fatigue.\n",
+      "*   **Consistency** They deliver consistent responses, eliminating variations due to human mood or error.\n",
+      "*   **Data Processing** AI agents excel at analyzing vast datasets to provide relevant, personalized information and identify trends.\n",
+      "*   **Automation** They are particularly effective at automating repetitive, rule-based tasks such as answering frequently asked questions or performing order lookups.\n",
+      "\n",
+      "**Limitations of AI Agents:**\n",
+      "*   **Lack of Empathy and Emotional Intelligence** AI agents struggle with sensitive or emotionally charged situations and cannot provide the human empathy and connection that many customers value.\n",
+      "*   **Complex Problem-Solving** They may fail to handle complex, ambiguous, or unique queries that fall outside their programmed knowledge or training data.\n",
+      "*   **Hallucinations** AI can sometimes generate confidently false or untrue information, inventing facts or statistics.\n",
+      "*   **Lack of Creativity** AI agents typically follow predefined patterns and solutions, lacking the ability to think creatively or improvise in novel situations.\n",
+      "*   **Reliability and Errors** Technical failures, errors, or security vulnerabilities can occur, and managing these can be complex and costly.\n",
+      "\n",
+      "**Strengths of Human Agents:**\n",
+      "*   **Empathy and Emotional Intelligence** Human agents excel at understanding and responding to customer emotions, building trust, and fostering personal connections.\n",
+      "*   **Complex Problem-Solving** They are adept at critical thinking, creative problem-solving, and developing innovative solutions for intricate or unexpected issues.\n",
+      "*   **Adaptability and Flexibility** Human agents can quickly adapt to ambiguous situations and make nuanced decisions based on context.\n",
+      "*   **Judgment and Accountability** Humans bring judgment, values, and a sense of responsibility to interactions, which AI currently lacks.\n",
+      "*   **Relationship Building** They are better equipped to establish rapport and foster long-term customer loyalty.\n",
+      "\n",
+      "**Limitations of Human Agents:**\n",
+      "*   **Cost** Employing human agents involves higher costs related to salaries, benefits, and training.\n",
+      "*   **Limited Availability** Human agents are restricted by working hours, leading to potential delays in service outside these times.\n",
+      "*   **Scalability Challenges** Scaling human support to meet sudden spikes in demand is slow and expensive.\n",
+      "*   **Inconsistency** Performance can be affected by factors like mood, health, and burnout, potentially leading to inconsistencies in service quality.\n",
+      "\n",
+      "**The Hybrid Approach:**\n",
+      "The prevailing view is that combining AI and human agents offers the optimal solution. In this model, AI agents handle routine, high-volume tasks, allowing human agents to concentrate on complex, emotionally sensitive, or high-value interactions that require judgment, empathy, and creative thinking. This synergy improves efficiency, enhances customer satisfaction, reduces costs, and ensures comprehensive and personalized support.\n",
+      "    -> [critique_agent] (FINAL): Here's a critique of the draft answer:\n",
+      "\n",
+      "The draft provides a comprehensive and well-structured comparison of AI and human agents, effectively arguing for a hybrid approach. The points made under each category are generally accurate and relevant.\n",
+      "\n",
+      "Here are some suggested improvements:\n",
+      "\n",
+      "*   **Clarify basis for specific numerical claims:** For \"Efficiency and Speed\" (0.2 to 2 seconds) and \"Cost-Effectiveness\" (80-90% cost reduction), consider adding a qualifier like \"in some applications\" or \"according to some studies,\" or provide a general range rather than precise numbers if they are not universally applicable or sourced. Without context, these specific figures could be perceived as unsubstantiated.\n",
+      "*   **Expand on \"Reliability and Errors\" for AI Agents:** While mentioned, it could be beneficial to briefly add that diagnosing and debugging issues in complex AI systems can also be a significant challenge and cost, not just managing the errors themselves.\n",
+      "*   **Refine \"Inconsistency\" for Human Agents:** Beyond mood, health, and burnout, inconsistency in human agents can also stem from variations in training, skill level, and individual interpretation of guidelines. Adding these aspects would provide a more complete picture.\n",
+      "*   **Consider adding a point about \"Legal and Ethical Responsibility\" under Limitations of AI Agents:** Currently, there's no clear legal framework for AI accountability, and ethical considerations (e.g., bias in AI decisions) are significant limitations. This would add an important dimension.\n",
+      "    -> [refine_agent] (FINAL): It is not a matter of whether AI agents are definitively \"better\" than human agents, as each possesses distinct strengths and weaknesses that make them more suitable for different tasks and contexts. The most effective approach often involves a hybrid model that leverages the unique capabilities of both.\n",
+      "\n",
+      "**Strengths of AI Agents:**\n",
+      "*   **Efficiency and Speed** AI agents can handle a high volume of routine inquiries rapidly, providing instant responses, often within a fraction of a second to a few seconds in many applications.\n",
+      "*   **Scalability** They can manage thousands of interactions simultaneously without a drop in performance, making them ideal for periods of high demand.\n",
+      "*   **Cost-Effectiveness** AI agents can significantly reduce operational costs, with some studies indicating an 80-90% cost reduction compared to human agents in specific use cases.\n",
+      "*   **24/7 Availability** AI systems can provide continuous support around the clock, unaffected by working hours, holidays, or fatigue.\n",
+      "*   **Consistency** They deliver consistent responses, eliminating variations due to human mood or error.\n",
+      "*   **Data Processing** AI agents excel at analyzing vast datasets to provide relevant, personalized information and identify trends.\n",
+      "*   **Automation** They are particularly effective at automating repetitive, rule-based tasks such as answering frequently asked questions or performing order lookups.\n",
+      "\n",
+      "**Limitations of AI Agents:**\n",
+      "*   **Lack of Empathy and Emotional Intelligence** AI agents struggle with sensitive or emotionally charged situations and cannot provide the human empathy and connection that many customers value.\n",
+      "*   **Complex Problem-Solving** They may fail to handle complex, ambiguous, or unique queries that fall outside their programmed knowledge or training data.\n",
+      "*   **Hallucinations** AI can sometimes generate confidently false or untrue information, inventing facts or statistics.\n",
+      "*   **Lack of Creativity** AI agents typically follow predefined patterns and solutions, lacking the ability to think creatively or improvise in novel situations.\n",
+      "*   **Reliability and Errors** Technical failures, errors, or security vulnerabilities can occur, and diagnosing and debugging issues in complex AI systems can be a significant challenge and cost.\n",
+      "*   **Legal and Ethical Responsibility** The current lack of clear legal frameworks for AI accountability and persistent ethical concerns (e.g., bias in AI decision-making) pose significant limitations.\n",
+      "\n",
+      "**Strengths of Human Agents:**\n",
+      "*   **Empathy and Emotional Intelligence** Human agents excel at understanding and responding to customer emotions, building trust, and fostering personal connections.\n",
+      "*   **Complex Problem-Solving** They are adept at critical thinking, creative problem-solving, and developing innovative solutions for intricate or unexpected issues.\n",
+      "*   **Adaptability and Flexibility** Human agents can quickly adapt to ambiguous situations and make nuanced decisions based on context.\n",
+      "*   **Judgment and Accountability** Humans bring judgment, values, and a sense of responsibility to interactions, which AI currently lacks.\n",
+      "*   **Relationship Building** They are better equipped to establish rapport and foster long-term customer loyalty.\n",
+      "\n",
+      "**Limitations of Human Agents:**\n",
+      "*   **Cost** Employing human agents involves higher costs related to salaries, benefits, and training.\n",
+      "*   **Limited Availability** Human agents are restricted by working hours, leading to potential delays in service outside these times.\n",
+      "*   **Scalability Challenges** Scaling human support to meet sudden spikes in demand is slow and expensive.\n",
+      "*   **Inconsistency** Performance can be affected by factors like mood, health, burnout, variations in training, individual skill levels, and interpretation of guidelines, potentially leading to inconsistencies in service quality.\n",
+      "\n",
+      "**The Hybrid Approach:**\n",
+      "The prevailing view is that combining AI and human agents offers the optimal solution. In this model, AI agents handle routine, high-volume tasks, allowing human agents to concentrate on complex, emotionally sensitive, or high-value interactions that require judgment, empathy, and creative thinking. This synergy improves efficiency, enhances customer satisfaction, reduces costs, and ensures comprehensive and personalized support.\n",
+      "------------------------------------------------------------\n",
+      "Per-agent outputs (from session state):\n",
+      "\n",
+      "--- search_agent (search_result) ---\n",
+      "It is not a matter of whether AI agents are definitively \"better\" than human agents, as each possesses distinct strengths and weaknesses that make them more suitable for different tasks and contexts. The most effective approach often involves a hybrid model that leverages the unique capabilities of both.\n",
+      "\n",
+      "**Strengths of AI Agents:**\n",
+      "*   **Efficiency and Speed** AI agents can handle a high volume of routine inquiries rapidly, providing instant responses, often within 0.2 to 2 seconds.\n",
+      "*   **Scalability** They can manage thousands of interactions simultaneously without a drop in performance, making them ideal for periods of high demand.\n",
+      "*   **Cost-Effectiveness** AI agents can significantly reduce operational costs, offering an 80-90% cost reduction compared to human agents.\n",
+      "*   **24/7 Availability** AI systems can provide continuous support around the clock, unaffected by working hours, holidays, or fatigue.\n",
+      "*   **Consistency** They deliver consistent responses, eliminating variations due to human mood or error.\n",
+      "*   **Data Processing** AI agents excel at analyzing vast datasets to provide relevant, personalized information and identify trends.\n",
+      "*   **Automation** They are particularly effective at automating repetitive, rule-based tasks such as answering frequently asked questions or performing order lookups.\n",
+      "\n",
+      "**Limitations of AI Agents:**\n",
+      "*   **Lack of Empathy and Emotional Intelligence** AI agents struggle with sensitive or emotionally charged situations and cannot provide the human empathy and connection that many customers value.\n",
+      "*   **Complex Problem-Solving** They may fail to handle complex, ambiguous, or unique queries that fall outside their programmed knowledge or training data.\n",
+      "*   **Hallucinations** AI can sometimes generate confidently false or untrue information, inventing facts or statistics.\n",
+      "*   **Lack of Creativity** AI agents typically follow predefined patterns and solutions, lacking the ability to think creatively or improvise in novel situations.\n",
+      "*   **Reliability and Errors** Technical failures, errors, or security vulnerabilities can occur, and managing these can be complex and costly.\n",
+      "\n",
+      "**Strengths of Human Agents:**\n",
+      "*   **Empathy and Emotional Intelligence** Human agents excel at understanding and responding to customer emotions, building trust, and fostering personal connections.\n",
+      "*   **Complex Problem-Solving** They are adept at critical thinking, creative problem-solving, and developing innovative solutions for intricate or unexpected issues.\n",
+      "*   **Adaptability and Flexibility** Human agents can quickly adapt to ambiguous situations and make nuanced decisions based on context.\n",
+      "*   **Judgment and Accountability** Humans bring judgment, values, and a sense of responsibility to interactions, which AI currently lacks.\n",
+      "*   **Relationship Building** They are better equipped to establish rapport and foster long-term customer loyalty.\n",
+      "\n",
+      "**Limitations of Human Agents:**\n",
+      "*   **Cost** Employing human agents involves higher costs related to salaries, benefits, and training.\n",
+      "*   **Limited Availability** Human agents are restricted by working hours, leading to potential delays in service outside these times.\n",
+      "*   **Scalability Challenges** Scaling human support to meet sudden spikes in demand is slow and expensive.\n",
+      "*   **Inconsistency** Performance can be affected by factors like mood, health, and burnout, potentially leading to inconsistencies in service quality.\n",
+      "\n",
+      "**The Hybrid Approach:**\n",
+      "The prevailing view is that combining AI and human agents offers the optimal solution. In this model, AI agents handle routine, high-volume tasks, allowing human agents to concentrate on complex, emotionally sensitive, or high-value interactions that require judgment, empathy, and creative thinking. This synergy improves efficiency, enhances customer satisfaction, reduces costs, and ensures comprehensive and personalized support.\n",
+      "\n",
+      "--- critique_agent (critique_feedback) ---\n",
+      "Here's a critique of the draft answer:\n",
+      "\n",
+      "The draft provides a comprehensive and well-structured comparison of AI and human agents, effectively arguing for a hybrid approach. The points made under each category are generally accurate and relevant.\n",
+      "\n",
+      "Here are some suggested improvements:\n",
+      "\n",
+      "*   **Clarify basis for specific numerical claims:** For \"Efficiency and Speed\" (0.2 to 2 seconds) and \"Cost-Effectiveness\" (80-90% cost reduction), consider adding a qualifier like \"in some applications\" or \"according to some studies,\" or provide a general range rather than precise numbers if they are not universally applicable or sourced. Without context, these specific figures could be perceived as unsubstantiated.\n",
+      "*   **Expand on \"Reliability and Errors\" for AI Agents:** While mentioned, it could be beneficial to briefly add that diagnosing and debugging issues in complex AI systems can also be a significant challenge and cost, not just managing the errors themselves.\n",
+      "*   **Refine \"Inconsistency\" for Human Agents:** Beyond mood, health, and burnout, inconsistency in human agents can also stem from variations in training, skill level, and individual interpretation of guidelines. Adding these aspects would provide a more complete picture.\n",
+      "*   **Consider adding a point about \"Legal and Ethical Responsibility\" under Limitations of AI Agents:** Currently, there's no clear legal framework for AI accountability, and ethical considerations (e.g., bias in AI decisions) are significant limitations. This would add an important dimension.\n",
+      "\n",
+      "--- refine_agent (final_answer) ---\n",
+      "It is not a matter of whether AI agents are definitively \"better\" than human agents, as each possesses distinct strengths and weaknesses that make them more suitable for different tasks and contexts. The most effective approach often involves a hybrid model that leverages the unique capabilities of both.\n",
+      "\n",
+      "**Strengths of AI Agents:**\n",
+      "*   **Efficiency and Speed** AI agents can handle a high volume of routine inquiries rapidly, providing instant responses, often within a fraction of a second to a few seconds in many applications.\n",
+      "*   **Scalability** They can manage thousands of interactions simultaneously without a drop in performance, making them ideal for periods of high demand.\n",
+      "*   **Cost-Effectiveness** AI agents can significantly reduce operational costs, with some studies indicating an 80-90% cost reduction compared to human agents in specific use cases.\n",
+      "*   **24/7 Availability** AI systems can provide continuous support around the clock, unaffected by working hours, holidays, or fatigue.\n",
+      "*   **Consistency** They deliver consistent responses, eliminating variations due to human mood or error.\n",
+      "*   **Data Processing** AI agents excel at analyzing vast datasets to provide relevant, personalized information and identify trends.\n",
+      "*   **Automation** They are particularly effective at automating repetitive, rule-based tasks such as answering frequently asked questions or performing order lookups.\n",
+      "\n",
+      "**Limitations of AI Agents:**\n",
+      "*   **Lack of Empathy and Emotional Intelligence** AI agents struggle with sensitive or emotionally charged situations and cannot provide the human empathy and connection that many customers value.\n",
+      "*   **Complex Problem-Solving** They may fail to handle complex, ambiguous, or unique queries that fall outside their programmed knowledge or training data.\n",
+      "*   **Hallucinations** AI can sometimes generate confidently false or untrue information, inventing facts or statistics.\n",
+      "*   **Lack of Creativity** AI agents typically follow predefined patterns and solutions, lacking the ability to think creatively or improvise in novel situations.\n",
+      "*   **Reliability and Errors** Technical failures, errors, or security vulnerabilities can occur, and diagnosing and debugging issues in complex AI systems can be a significant challenge and cost.\n",
+      "*   **Legal and Ethical Responsibility** The current lack of clear legal frameworks for AI accountability and persistent ethical concerns (e.g., bias in AI decision-making) pose significant limitations.\n",
+      "\n",
+      "**Strengths of Human Agents:**\n",
+      "*   **Empathy and Emotional Intelligence** Human agents excel at understanding and responding to customer emotions, building trust, and fostering personal connections.\n",
+      "*   **Complex Problem-Solving** They are adept at critical thinking, creative problem-solving, and developing innovative solutions for intricate or unexpected issues.\n",
+      "*   **Adaptability and Flexibility** Human agents can quickly adapt to ambiguous situations and make nuanced decisions based on context.\n",
+      "*   **Judgment and Accountability** Humans bring judgment, values, and a sense of responsibility to interactions, which AI currently lacks.\n",
+      "*   **Relationship Building** They are better equipped to establish rapport and foster long-term customer loyalty.\n",
+      "\n",
+      "**Limitations of Human Agents:**\n",
+      "*   **Cost** Employing human agents involves higher costs related to salaries, benefits, and training.\n",
+      "*   **Limited Availability** Human agents are restricted by working hours, leading to potential delays in service outside these times.\n",
+      "*   **Scalability Challenges** Scaling human support to meet sudden spikes in demand is slow and expensive.\n",
+      "*   **Inconsistency** Performance can be affected by factors like mood, health, burnout, variations in training, individual skill levels, and interpretation of guidelines, potentially leading to inconsistencies in service quality.\n",
+      "\n",
+      "**The Hybrid Approach:**\n",
+      "The prevailing view is that combining AI and human agents offers the optimal solution. In this model, AI agents handle routine, high-volume tasks, allowing human agents to concentrate on complex, emotionally sensitive, or high-value interactions that require judgment, empathy, and creative thinking. This synergy improves efficiency, enhances customer satisfaction, reduces costs, and ensures comprehensive and personalized support.\n",
+      "\n",
+      "Assistant: It is not a matter of whether AI agents are definitively \"better\" than human agents, as each possesses distinct strengths and weaknesses that make them more suitable for different tasks and contexts. The most effective approach often involves a hybrid model that leverages the unique capabilities of both.\n",
+      "\n",
+      "**Strengths of AI Agents:**\n",
+      "*   **Efficiency and Speed** AI agents can handle a high volume of routine inquiries rapidly, providing instant responses, often within a fraction of a second to a few seconds in many applications.\n",
+      "*   **Scalability** They can manage thousands of interactions simultaneously without a drop in performance, making them ideal for periods of high demand.\n",
+      "*   **Cost-Effectiveness** AI agents can significantly reduce operational costs, with some studies indicating an 80-90% cost reduction compared to human agents in specific use cases.\n",
+      "*   **24/7 Availability** AI systems can provide continuous support around the clock, unaffected by working hours, holidays, or fatigue.\n",
+      "*   **Consistency** They deliver consistent responses, eliminating variations due to human mood or error.\n",
+      "*   **Data Processing** AI agents excel at analyzing vast datasets to provide relevant, personalized information and identify trends.\n",
+      "*   **Automation** They are particularly effective at automating repetitive, rule-based tasks such as answering frequently asked questions or performing order lookups.\n",
+      "\n",
+      "**Limitations of AI Agents:**\n",
+      "*   **Lack of Empathy and Emotional Intelligence** AI agents struggle with sensitive or emotionally charged situations and cannot provide the human empathy and connection that many customers value.\n",
+      "*   **Complex Problem-Solving** They may fail to handle complex, ambiguous, or unique queries that fall outside their programmed knowledge or training data.\n",
+      "*   **Hallucinations** AI can sometimes generate confidently false or untrue information, inventing facts or statistics.\n",
+      "*   **Lack of Creativity** AI agents typically follow predefined patterns and solutions, lacking the ability to think creatively or improvise in novel situations.\n",
+      "*   **Reliability and Errors** Technical failures, errors, or security vulnerabilities can occur, and diagnosing and debugging issues in complex AI systems can be a significant challenge and cost.\n",
+      "*   **Legal and Ethical Responsibility** The current lack of clear legal frameworks for AI accountability and persistent ethical concerns (e.g., bias in AI decision-making) pose significant limitations.\n",
+      "\n",
+      "**Strengths of Human Agents:**\n",
+      "*   **Empathy and Emotional Intelligence** Human agents excel at understanding and responding to customer emotions, building trust, and fostering personal connections.\n",
+      "*   **Complex Problem-Solving** They are adept at critical thinking, creative problem-solving, and developing innovative solutions for intricate or unexpected issues.\n",
+      "*   **Adaptability and Flexibility** Human agents can quickly adapt to ambiguous situations and make nuanced decisions based on context.\n",
+      "*   **Judgment and Accountability** Humans bring judgment, values, and a sense of responsibility to interactions, which AI currently lacks.\n",
+      "*   **Relationship Building** They are better equipped to establish rapport and foster long-term customer loyalty.\n",
+      "\n",
+      "**Limitations of Human Agents:**\n",
+      "*   **Cost** Employing human agents involves higher costs related to salaries, benefits, and training.\n",
+      "*   **Limited Availability** Human agents are restricted by working hours, leading to potential delays in service outside these times.\n",
+      "*   **Scalability Challenges** Scaling human support to meet sudden spikes in demand is slow and expensive.\n",
+      "*   **Inconsistency** Performance can be affected by factors like mood, health, burnout, variations in training, individual skill levels, and interpretation of guidelines, potentially leading to inconsistencies in service quality.\n",
+      "\n",
+      "**The Hybrid Approach:**\n",
+      "The prevailing view is that combining AI and human agents offers the optimal solution. In this model, AI agents handle routine, high-volume tasks, allowing human agents to concentrate on complex, emotionally sensitive, or high-value interactions that require judgment, empathy, and creative thinking. This synergy improves efficiency, enhances customer satisfaction, reduces costs, and ensures comprehensive and personalized support.\n",
+      "\n",
+      "You: quit\n",
+      "Thanks for chatting. Goodbye!\n"
+     ]
+    }
+   ],
+   "source": [
+    "WELCOME_BANNER = f\"\"\"\n",
+    "{\"=\" * 60}\n",
+    "   Welcome to the Answer Team Assistant! (powered by Gemini)\n",
+    "{\"=\" * 60}\n",
+    "Say hello, or ask any question — substantive questions are routed\n",
+    "through a search -> critique -> refine pipeline for a well\n",
+    "researched, polished answer. Type 'quit' or 'exit' to stop.\n",
+    "\"\"\"\n",
+    "\n",
+    "print(WELCOME_BANNER)\n",
+    "\n",
+    "chat_turn = 0\n",
+    "\n",
+    "while True:\n",
+    "    user_input = input(\"You: \").strip()\n",
+    "    if not user_input:\n",
+    "        continue\n",
+    "    if user_input.lower() in {\"quit\", \"exit\"}:\n",
+    "        print(\"Thanks for chatting. Goodbye!\")\n",
+    "        break\n",
+    "\n",
+    "    chat_turn += 1\n",
+    "    session_id = f\"interactive_session_{chat_turn}\"\n",
+    "    await session_service.create_session(app_name=APP_NAME, user_id=USER_ID, session_id=session_id)\n",
+    "\n",
+    "    print(\"-\" * 60)\n",
+    "    reply = await chat_with_events(greeter_runner, USER_ID, session_id, user_input)\n",
+    "    print(\"-\" * 60)\n",
+    "    await print_pipeline_outputs(session_id)\n",
+    "    print(f\"\\nAssistant: {reply}\\n\")"
+   ]
+  }
+ ],
+ "metadata": {
+  "colab": {
+   "provenance": []
+  },
+  "kernelspec": {
+   "display_name": "Python 3 (ipykernel)",
+   "language": "python",
+   "name": "python3"
+  },
+  "language_info": {
+   "codemirror_mode": {
+    "name": "ipython",
+    "version": 3
+   },
+   "file_extension": ".py",
+   "mimetype": "text/x-python",
+   "name": "python",
+   "nbconvert_exporter": "python",
+   "pygments_lexer": "ipython3",
+   "version": "3.14.6"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}
