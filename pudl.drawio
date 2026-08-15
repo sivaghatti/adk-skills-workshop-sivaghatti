@@ -1,0 +1,265 @@
+<mxfile host="app.diagrams.net">
+  <diagram name="Page-1" id="nO01qZ_isomtb1Rg1hqw">
+    <mxGraphModel dx="1816" dy="694" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1100" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <UserObject label="" mermaidData="{&#xa;  &quot;data&quot;: &quot;flowchart TB\n    subgraph JET[\&quot;🛩️ Fighter Jet\&quot;]\n        APP[Onboard App / Service Client]\n        L16RADIO[Link 16 Radio&lt;br/&gt;TDMA, UHF, LOS]\n        SATTERM[SATCOM Terminal&lt;br/&gt;e.g. MUOS/Wideband]\n        KEY[Private Key&lt;br/&gt;HSM / Secure Element]\n    end\n\n    subgraph TACTICAL[\&quot;Tactical Data Link Layer (Line-of-Sight)\&quot;]\n        L16NET[Link 16 Network&lt;br/&gt;Other aircraft, AWACS, ships, ground AD]\n    end\n\n    subgraph RELAY[\&quot;Beyond-Line-of-Sight Relay / Gateway Layer\&quot;]\n        BACN[BACN E-11A&lt;br/&gt;Airborne gateway / translator]\n        JCAN[JCAN Gateway&lt;br/&gt;Link16 &lt;-&gt; IP bridging]\n    end\n\n    subgraph SPACE[\&quot;Space Layer\&quot;]\n        MILSAT[MILSATCOM&lt;br/&gt;WGS / AEHF / MUOS]\n    end\n\n    subgraph GROUND[\&quot;Ground / Terrestrial Network\&quot;]\n        TDC[Theater Deployable Comms /&lt;br/&gt;Combat Info Transport System]\n        SIPRBOUND[SIPR Network Boundary&lt;br/&gt;PKI / DoD ICAM enforced]\n    end\n\n    subgraph CLOUD[\&quot;Cloud Enclave (Secret-level Accredited)\&quot;]\n        AUTHSVC[Auth Verification&lt;br/&gt;Validates JWT signature&lt;br/&gt;using Jet&#39;s Public Key]\n        SVC[Target Service&lt;br/&gt;URL reachable via SIPR]\n    end\n\n    APP --&gt;|Signs request with private key&lt;br/&gt;RS256/ES256 JWT| KEY\n    APP --&gt; SATTERM\n    APP -.-&gt;|Tactical picture sharing only&lt;br/&gt;not for cloud reachback| L16RADIO\n    L16RADIO &lt;--&gt; L16NET\n    L16NET -.-&gt;|BLOS relay when needed| BACN\n    L16NET -.-&gt; JCAN\n\n    SATTERM --&gt; MILSAT\n    BACN --&gt; MILSAT\n    JCAN --&gt; MILSAT\n\n    MILSAT --&gt; TDC\n    TDC --&gt; SIPRBOUND\n    SIPRBOUND --&gt; AUTHSVC\n    AUTHSVC --&gt;|Signature valid + not expired| SVC\n    AUTHSVC -.-&gt;|Reject: bad sig / expired / clock skew| APP\n\n    style JET fill:#1a3a5c,color:#fff\n    style TACTICAL fill:#4a2c1a,color:#fff\n    style RELAY fill:#2c4a2c,color:#fff\n    style SPACE fill:#2c2c4a,color:#fff\n    style GROUND fill:#4a2c4a,color:#fff\n    style CLOUD fill:#3a3a1a,color:#fff\n&quot;,&#xa;  &quot;config&quot;: null&#xa;}" id="bVoSHmtUQevQKjX1mSoY-1">
+          <mxCell connectable="0" parent="1" style="group;transparentBounds=1;editIcon=1;lockedGroup=0;groupPadding=10;" vertex="1">
+            <mxGeometry as="geometry" />
+          </mxCell>
+        </UserObject>
+        <UserObject label="🛩️ Fighter Jet" mermaidId="n:JET" mermaidBaseStyle="html=1;whiteSpace=wrap;strokeWidth=1;verticalAlign=top;fillColor=#1a3a5c;strokeColor=light-dark(#aaaa33,#cccccc);fontColor=#fff;fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" mermaidBaseValue="🛩️ Fighter Jet" id="bVoSHmtUQevQKjX1mSoY-2">
+          <mxCell parent="bVoSHmtUQevQKjX1mSoY-1" style="html=1;whiteSpace=wrap;strokeWidth=1;verticalAlign=top;fillColor=#1a3a5c;strokeColor=light-dark(#aaaa33,#cccccc);fontColor=#fff;fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" vertex="1">
+            <mxGeometry height="285" width="930" x="30" y="30" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <UserObject label="Onboard App / Service Client" mermaidId="n:APP" mermaidBaseStyle="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" mermaidBaseValue="Onboard App / Service Client" id="bVoSHmtUQevQKjX1mSoY-3">
+          <mxCell parent="bVoSHmtUQevQKjX1mSoY-2" style="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" vertex="1">
+            <mxGeometry height="54" width="269" x="165" y="45" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <UserObject label="Link 16 Radio&#xa;TDMA, UHF, LOS" mermaidId="n:L16RADIO" mermaidBaseStyle="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" mermaidBaseValue="Link 16 Radio&#xa;TDMA, UHF, LOS" id="bVoSHmtUQevQKjX1mSoY-4">
+          <mxCell parent="bVoSHmtUQevQKjX1mSoY-2" style="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" vertex="1">
+            <mxGeometry height="73" width="174" x="337" y="187" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <UserObject label="SATCOM Terminal&#xa;e.g. MUOS/Wideband" mermaidId="n:SATTERM" mermaidBaseStyle="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" mermaidBaseValue="SATCOM Terminal&#xa;e.g. MUOS/Wideband" id="bVoSHmtUQevQKjX1mSoY-5">
+          <mxCell parent="bVoSHmtUQevQKjX1mSoY-2" style="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" vertex="1">
+            <mxGeometry height="73" width="213" x="682" y="187" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <UserObject label="Private Key&#xa;HSM / Secure Element" mermaidId="n:KEY" mermaidBaseStyle="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" mermaidBaseValue="Private Key&#xa;HSM / Secure Element" id="bVoSHmtUQevQKjX1mSoY-6">
+          <mxCell parent="bVoSHmtUQevQKjX1mSoY-2" style="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" vertex="1">
+            <mxGeometry height="73" width="220" x="35" y="187" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <UserObject label="Signs request with private key&#xa;RS256/ES256 JWT" mermaidId="e:APP-&gt;KEY#0" mermaidBaseStyle="curved=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);html=1;fontSize=16;labelBackgroundColor=light-dark(#E8E8E88D,#2a2a2a8D);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontColor=light-dark(#333333,#cccccc);exitX=0.28;exitY=1;entryX=0.5;entryY=0;" mermaidBaseValue="Signs request with private key&#xa;RS256/ES256 JWT" id="bVoSHmtUQevQKjX1mSoY-7">
+          <mxCell edge="1" parent="bVoSHmtUQevQKjX1mSoY-2" source="bVoSHmtUQevQKjX1mSoY-3" style="curved=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);html=1;fontSize=16;labelBackgroundColor=light-dark(#E8E8E88D,#2a2a2a8D);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontColor=light-dark(#333333,#cccccc);exitX=0.28;exitY=1;entryX=0.5;entryY=0;rounded=0;" target="bVoSHmtUQevQKjX1mSoY-6">
+            <mxGeometry relative="1" as="geometry">
+              <Array as="points">
+                <mxPoint x="145" y="143" />
+              </Array>
+            </mxGeometry>
+          </mxCell>
+        </UserObject>
+        <UserObject label="" mermaidId="e:APP-&gt;SATTERM#0" mermaidBaseStyle="curved=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);exitX=1;exitY=0.85;entryX=0.5;entryY=0;" mermaidBaseValue="" id="bVoSHmtUQevQKjX1mSoY-8">
+          <mxCell edge="1" parent="bVoSHmtUQevQKjX1mSoY-2" source="bVoSHmtUQevQKjX1mSoY-3" style="curved=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);exitX=1;exitY=0.85;entryX=0.5;entryY=0;rounded=0;" target="bVoSHmtUQevQKjX1mSoY-5">
+            <mxGeometry relative="1" as="geometry">
+              <Array as="points">
+                <mxPoint x="789" y="143" />
+              </Array>
+            </mxGeometry>
+          </mxCell>
+        </UserObject>
+        <UserObject label="Tactical picture sharing only&#xa;not for cloud reachback" mermaidId="e:APP-&gt;L16RADIO#0" mermaidBaseStyle="curved=1;dashed=1;dashPattern=2 3;fixDash=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);html=1;fontSize=16;labelBackgroundColor=light-dark(#E8E8E88D,#2a2a2a8D);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontColor=light-dark(#333333,#cccccc);exitX=0.68;exitY=1;entryX=0.5;entryY=0;" mermaidBaseValue="Tactical picture sharing only&#xa;not for cloud reachback" id="bVoSHmtUQevQKjX1mSoY-9">
+          <mxCell edge="1" parent="bVoSHmtUQevQKjX1mSoY-2" source="bVoSHmtUQevQKjX1mSoY-3" style="curved=1;dashed=1;dashPattern=2 3;fixDash=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);html=1;fontSize=16;labelBackgroundColor=light-dark(#E8E8E88D,#2a2a2a8D);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontColor=light-dark(#333333,#cccccc);exitX=0.68;exitY=1;entryX=0.5;entryY=0;rounded=0;" target="bVoSHmtUQevQKjX1mSoY-4">
+            <mxGeometry relative="1" as="geometry">
+              <Array as="points">
+                <mxPoint x="424" y="143" />
+              </Array>
+            </mxGeometry>
+          </mxCell>
+        </UserObject>
+        <UserObject label="Tactical Data Link Layer (Line-of-Sight)" mermaidId="n:TACTICAL" mermaidBaseStyle="html=1;whiteSpace=wrap;strokeWidth=1;verticalAlign=top;fillColor=#4a2c1a;strokeColor=light-dark(#aaaa33,#cccccc);fontColor=#fff;fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" mermaidBaseValue="Tactical Data Link Layer (Line-of-Sight)" id="bVoSHmtUQevQKjX1mSoY-10">
+          <mxCell parent="bVoSHmtUQevQKjX1mSoY-1" style="html=1;whiteSpace=wrap;strokeWidth=1;verticalAlign=top;fillColor=#4a2c1a;strokeColor=light-dark(#aaaa33,#cccccc);fontColor=#fff;fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" vertex="1">
+            <mxGeometry height="143" width="415" x="247" y="345" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <UserObject label="Link 16 Network&#xa;Other aircraft, AWACS, ships, ground AD" mermaidId="n:L16NET" mermaidBaseStyle="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" mermaidBaseValue="Link 16 Network&#xa;Other aircraft, AWACS, ships, ground AD" id="bVoSHmtUQevQKjX1mSoY-11">
+          <mxCell parent="bVoSHmtUQevQKjX1mSoY-10" style="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" vertex="1">
+            <mxGeometry height="73" width="345" x="35" y="45" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <UserObject label="Beyond-Line-of-Sight Relay / Gateway Layer" mermaidId="n:RELAY" mermaidBaseStyle="html=1;whiteSpace=wrap;strokeWidth=1;verticalAlign=top;fillColor=#2c4a2c;strokeColor=light-dark(#aaaa33,#cccccc);fontColor=#fff;fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" mermaidBaseValue="Beyond-Line-of-Sight Relay / Gateway Layer" id="bVoSHmtUQevQKjX1mSoY-12">
+          <mxCell parent="bVoSHmtUQevQKjX1mSoY-1" style="html=1;whiteSpace=wrap;strokeWidth=1;verticalAlign=top;fillColor=#2c4a2c;strokeColor=light-dark(#aaaa33,#cccccc);fontColor=#fff;fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" vertex="1">
+            <mxGeometry height="143" width="608" x="165" y="537" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <UserObject label="BACN E-11A&#xa;Airborne gateway / translator" mermaidId="n:BACN" mermaidBaseStyle="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" mermaidBaseValue="BACN E-11A&#xa;Airborne gateway / translator" id="bVoSHmtUQevQKjX1mSoY-13">
+          <mxCell parent="bVoSHmtUQevQKjX1mSoY-12" style="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" vertex="1">
+            <mxGeometry height="73" width="274" x="299" y="45" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <UserObject label="JCAN Gateway&#xa;Link16 &lt;-&gt; IP bridging" mermaidId="n:JCAN" mermaidBaseStyle="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" mermaidBaseValue="JCAN Gateway&#xa;Link16 &lt;-&gt; IP bridging" id="bVoSHmtUQevQKjX1mSoY-14">
+          <mxCell parent="bVoSHmtUQevQKjX1mSoY-12" style="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" vertex="1">
+            <mxGeometry height="73" width="214" x="35" y="45" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <UserObject label="Space Layer" mermaidId="n:SPACE" mermaidBaseStyle="html=1;whiteSpace=wrap;strokeWidth=1;verticalAlign=top;fillColor=#2c2c4a;strokeColor=light-dark(#aaaa33,#cccccc);fontColor=#fff;fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" mermaidBaseValue="Space Layer" id="bVoSHmtUQevQKjX1mSoY-15">
+          <mxCell parent="bVoSHmtUQevQKjX1mSoY-1" style="html=1;whiteSpace=wrap;strokeWidth=1;verticalAlign=top;fillColor=#2c2c4a;strokeColor=light-dark(#aaaa33,#cccccc);fontColor=#fff;fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" vertex="1">
+            <mxGeometry height="143" width="274" x="437" y="729" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <UserObject label="MILSATCOM&#xa;WGS / AEHF / MUOS" mermaidId="n:MILSAT" mermaidBaseStyle="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" mermaidBaseValue="MILSATCOM&#xa;WGS / AEHF / MUOS" id="bVoSHmtUQevQKjX1mSoY-16">
+          <mxCell parent="bVoSHmtUQevQKjX1mSoY-15" style="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" vertex="1">
+            <mxGeometry height="73" width="204" x="35" y="45" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <UserObject label="Ground / Terrestrial Network" mermaidId="n:GROUND" mermaidBaseStyle="html=1;whiteSpace=wrap;strokeWidth=1;verticalAlign=top;fillColor=#4a2c4a;strokeColor=light-dark(#aaaa33,#cccccc);fontColor=#fff;fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" mermaidBaseValue="Ground / Terrestrial Network" id="bVoSHmtUQevQKjX1mSoY-17">
+          <mxCell parent="bVoSHmtUQevQKjX1mSoY-1" style="html=1;whiteSpace=wrap;strokeWidth=1;verticalAlign=top;fillColor=#4a2c4a;strokeColor=light-dark(#aaaa33,#cccccc);fontColor=#fff;fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" vertex="1">
+            <mxGeometry height="266" width="345" x="402" y="902" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <UserObject label="Theater Deployable Comms /&#xa;Combat Info Transport System" mermaidId="n:TDC" mermaidBaseStyle="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" mermaidBaseValue="Theater Deployable Comms /&#xa;Combat Info Transport System" id="bVoSHmtUQevQKjX1mSoY-18">
+          <mxCell parent="bVoSHmtUQevQKjX1mSoY-17" style="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" vertex="1">
+            <mxGeometry height="73" width="275" x="35" y="45" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <UserObject label="SIPR Network Boundary&#xa;PKI / DoD ICAM enforced" mermaidId="n:SIPRBOUND" mermaidBaseStyle="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" mermaidBaseValue="SIPR Network Boundary&#xa;PKI / DoD ICAM enforced" id="bVoSHmtUQevQKjX1mSoY-19">
+          <mxCell parent="bVoSHmtUQevQKjX1mSoY-17" style="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" vertex="1">
+            <mxGeometry height="73" width="237" x="54" y="168" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <UserObject label="" mermaidId="e:TDC-&gt;SIPRBOUND#0" mermaidBaseStyle="curved=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);exitX=0.5;exitY=1;entryX=0.5;entryY=0;" mermaidBaseValue="" id="bVoSHmtUQevQKjX1mSoY-20">
+          <mxCell edge="1" parent="bVoSHmtUQevQKjX1mSoY-17" source="bVoSHmtUQevQKjX1mSoY-18" style="curved=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);exitX=0.5;exitY=1;entryX=0.5;entryY=0;rounded=0;" target="bVoSHmtUQevQKjX1mSoY-19">
+            <mxGeometry relative="1" as="geometry">
+              <Array as="points" />
+            </mxGeometry>
+          </mxCell>
+        </UserObject>
+        <UserObject label="Cloud Enclave (Secret-level Accredited)" mermaidId="n:CLOUD" mermaidBaseStyle="html=1;whiteSpace=wrap;strokeWidth=1;verticalAlign=top;fillColor=#3a3a1a;strokeColor=light-dark(#aaaa33,#cccccc);fontColor=#fff;fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" mermaidBaseValue="Cloud Enclave (Secret-level Accredited)" id="bVoSHmtUQevQKjX1mSoY-21">
+          <mxCell parent="bVoSHmtUQevQKjX1mSoY-1" style="html=1;whiteSpace=wrap;strokeWidth=1;verticalAlign=top;fillColor=#3a3a1a;strokeColor=light-dark(#aaaa33,#cccccc);fontColor=#fff;fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" vertex="1">
+            <mxGeometry height="305" width="301" x="108" y="1198" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <UserObject label="Auth Verification&#xa;Validates JWT signature&#xa;using Jet&#39;s Public Key" mermaidId="n:AUTHSVC" mermaidBaseStyle="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" mermaidBaseValue="Auth Verification&#xa;Validates JWT signature&#xa;using Jet&#39;s Public Key" id="bVoSHmtUQevQKjX1mSoY-22">
+          <mxCell parent="bVoSHmtUQevQKjX1mSoY-21" style="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" vertex="1">
+            <mxGeometry height="93" width="231" x="35" y="45" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <UserObject label="Target Service&#xa;URL reachable via SIPR" mermaidId="n:SVC" mermaidBaseStyle="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" mermaidBaseValue="Target Service&#xa;URL reachable via SIPR" id="bVoSHmtUQevQKjX1mSoY-23">
+          <mxCell parent="bVoSHmtUQevQKjX1mSoY-21" style="html=1;whiteSpace=wrap;strokeWidth=1;fillColor=light-dark(#ECECFF,#1f2020);strokeColor=light-dark(#9370DB,#cccccc);fontColor=light-dark(#333333,#cccccc);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontSize=16;" vertex="1">
+            <mxGeometry height="73" width="224" x="38" y="207" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <UserObject label="Signature valid + not expired" mermaidId="e:AUTHSVC-&gt;SVC#0" mermaidBaseStyle="curved=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);html=1;fontSize=16;labelBackgroundColor=light-dark(#E8E8E88D,#2a2a2a8D);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontColor=light-dark(#333333,#cccccc);exitX=0.5;exitY=1;entryX=0.5;entryY=0;" mermaidBaseValue="Signature valid + not expired" id="bVoSHmtUQevQKjX1mSoY-24">
+          <mxCell edge="1" parent="bVoSHmtUQevQKjX1mSoY-21" source="bVoSHmtUQevQKjX1mSoY-22" style="curved=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);html=1;fontSize=16;labelBackgroundColor=light-dark(#E8E8E88D,#2a2a2a8D);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontColor=light-dark(#333333,#cccccc);exitX=0.5;exitY=1;entryX=0.5;entryY=0;rounded=0;" target="bVoSHmtUQevQKjX1mSoY-23">
+            <mxGeometry relative="1" as="geometry">
+              <Array as="points" />
+            </mxGeometry>
+          </mxCell>
+        </UserObject>
+        <UserObject label="" mermaidId="e:L16RADIO-&gt;L16NET#0" mermaidBaseStyle="curved=1;startArrow=block;startSize=7;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);exitX=0.5;exitY=1;entryX=0.5;entryY=0;" mermaidBaseValue="" id="bVoSHmtUQevQKjX1mSoY-25">
+          <mxCell edge="1" parent="bVoSHmtUQevQKjX1mSoY-1" source="bVoSHmtUQevQKjX1mSoY-4" style="curved=1;startArrow=block;startSize=7;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);exitX=0.5;exitY=1;entryX=0.5;entryY=0;rounded=0;" target="bVoSHmtUQevQKjX1mSoY-11">
+            <mxGeometry relative="1" as="geometry">
+              <Array as="points" />
+            </mxGeometry>
+          </mxCell>
+        </UserObject>
+        <UserObject label="BLOS relay when needed" mermaidId="e:L16NET-&gt;BACN#0" mermaidBaseStyle="curved=1;dashed=1;dashPattern=2 3;fixDash=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);html=1;fontSize=16;labelBackgroundColor=light-dark(#E8E8E88D,#2a2a2a8D);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontColor=light-dark(#333333,#cccccc);exitX=0.75;exitY=1;entryX=0.5;entryY=0;" mermaidBaseValue="BLOS relay when needed" id="bVoSHmtUQevQKjX1mSoY-26">
+          <mxCell edge="1" parent="bVoSHmtUQevQKjX1mSoY-1" source="bVoSHmtUQevQKjX1mSoY-11" style="curved=1;dashed=1;dashPattern=2 3;fixDash=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);html=1;fontSize=16;labelBackgroundColor=light-dark(#E8E8E88D,#2a2a2a8D);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontColor=light-dark(#333333,#cccccc);exitX=0.75;exitY=1;entryX=0.5;entryY=0;rounded=0;" target="bVoSHmtUQevQKjX1mSoY-13">
+            <mxGeometry relative="1" as="geometry">
+              <Array as="points">
+                <mxPoint x="601" y="488" />
+                <mxPoint x="601" y="523" />
+                <mxPoint x="601" y="557" />
+              </Array>
+            </mxGeometry>
+          </mxCell>
+        </UserObject>
+        <UserObject label="" mermaidId="e:L16NET-&gt;JCAN#0" mermaidBaseStyle="curved=1;dashed=1;dashPattern=2 3;fixDash=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);exitX=0.25;exitY=1;entryX=0.5;entryY=0;" mermaidBaseValue="" id="bVoSHmtUQevQKjX1mSoY-27">
+          <mxCell edge="1" parent="bVoSHmtUQevQKjX1mSoY-1" source="bVoSHmtUQevQKjX1mSoY-11" style="curved=1;dashed=1;dashPattern=2 3;fixDash=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);exitX=0.25;exitY=1;entryX=0.5;entryY=0;rounded=0;" target="bVoSHmtUQevQKjX1mSoY-14">
+            <mxGeometry relative="1" as="geometry">
+              <Array as="points">
+                <mxPoint x="307" y="488" />
+                <mxPoint x="307" y="523" />
+                <mxPoint x="307" y="557" />
+              </Array>
+            </mxGeometry>
+          </mxCell>
+        </UserObject>
+        <UserObject label="" mermaidId="e:SATTERM-&gt;MILSAT#0" mermaidBaseStyle="curved=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);exitX=0.5;exitY=1;entryX=1;entryY=0.15;" mermaidBaseValue="" id="bVoSHmtUQevQKjX1mSoY-28">
+          <mxCell edge="1" parent="bVoSHmtUQevQKjX1mSoY-1" source="bVoSHmtUQevQKjX1mSoY-5" style="curved=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);exitX=0.5;exitY=1;entryX=1;entryY=0.15;rounded=0;" target="bVoSHmtUQevQKjX1mSoY-16">
+            <mxGeometry relative="1" as="geometry">
+              <Array as="points">
+                <mxPoint x="819" y="315" />
+                <mxPoint x="819" y="340" />
+                <mxPoint x="819" y="365" />
+                <mxPoint x="819" y="427" />
+                <mxPoint x="819" y="488" />
+                <mxPoint x="819" y="523" />
+                <mxPoint x="819" y="557" />
+                <mxPoint x="819" y="619" />
+                <mxPoint x="819" y="680" />
+                <mxPoint x="819" y="715" />
+                <mxPoint x="819" y="749" />
+              </Array>
+            </mxGeometry>
+          </mxCell>
+        </UserObject>
+        <UserObject label="" mermaidId="e:BACN-&gt;MILSAT#0" mermaidBaseStyle="curved=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);exitX=0.5;exitY=1;entryX=0.58;entryY=0;" mermaidBaseValue="" id="bVoSHmtUQevQKjX1mSoY-29">
+          <mxCell edge="1" parent="bVoSHmtUQevQKjX1mSoY-1" source="bVoSHmtUQevQKjX1mSoY-13" style="curved=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);exitX=0.5;exitY=1;entryX=0.58;entryY=0;rounded=0;" target="bVoSHmtUQevQKjX1mSoY-16">
+            <mxGeometry relative="1" as="geometry">
+              <Array as="points">
+                <mxPoint x="601" y="680" />
+                <mxPoint x="601" y="715" />
+                <mxPoint x="601" y="749" />
+              </Array>
+            </mxGeometry>
+          </mxCell>
+        </UserObject>
+        <UserObject label="" mermaidId="e:JCAN-&gt;MILSAT#0" mermaidBaseStyle="curved=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);exitX=0.5;exitY=1;entryX=0;entryY=0.18;" mermaidBaseValue="" id="bVoSHmtUQevQKjX1mSoY-30">
+          <mxCell edge="1" parent="bVoSHmtUQevQKjX1mSoY-1" source="bVoSHmtUQevQKjX1mSoY-14" style="curved=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);exitX=0.5;exitY=1;entryX=0;entryY=0.18;rounded=0;" target="bVoSHmtUQevQKjX1mSoY-16">
+            <mxGeometry relative="1" as="geometry">
+              <Array as="points">
+                <mxPoint x="307" y="680" />
+                <mxPoint x="307" y="715" />
+                <mxPoint x="307" y="749" />
+              </Array>
+            </mxGeometry>
+          </mxCell>
+        </UserObject>
+        <UserObject label="" mermaidId="e:MILSAT-&gt;TDC#0" mermaidBaseStyle="curved=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);exitX=0.5;exitY=1;entryX=0.5;entryY=0;" mermaidBaseValue="" id="bVoSHmtUQevQKjX1mSoY-31">
+          <mxCell edge="1" parent="bVoSHmtUQevQKjX1mSoY-1" source="bVoSHmtUQevQKjX1mSoY-16" style="curved=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);exitX=0.5;exitY=1;entryX=0.5;entryY=0;rounded=0;" target="bVoSHmtUQevQKjX1mSoY-18">
+            <mxGeometry relative="1" as="geometry">
+              <Array as="points" />
+            </mxGeometry>
+          </mxCell>
+        </UserObject>
+        <UserObject label="" mermaidId="e:SIPRBOUND-&gt;AUTHSVC#0" mermaidBaseStyle="curved=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);exitX=0.5;exitY=1;entryX=1;entryY=0.22;" mermaidBaseValue="" id="bVoSHmtUQevQKjX1mSoY-32">
+          <mxCell edge="1" parent="bVoSHmtUQevQKjX1mSoY-1" source="bVoSHmtUQevQKjX1mSoY-19" style="curved=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);exitX=0.5;exitY=1;entryX=1;entryY=0.22;rounded=0;" target="bVoSHmtUQevQKjX1mSoY-22">
+            <mxGeometry relative="1" as="geometry">
+              <Array as="points">
+                <mxPoint x="574" y="1168" />
+                <mxPoint x="574" y="1193" />
+                <mxPoint x="574" y="1218" />
+              </Array>
+            </mxGeometry>
+          </mxCell>
+        </UserObject>
+        <UserObject label="Reject: bad sig / expired / clock skew" mermaidId="e:AUTHSVC-&gt;APP#0" mermaidBaseStyle="curved=1;dashed=1;dashPattern=2 3;fixDash=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);html=1;fontSize=16;labelBackgroundColor=light-dark(#E8E8E88D,#2a2a2a8D);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontColor=light-dark(#333333,#cccccc);exitX=0;exitY=0.11;entryX=0.07;entryY=1;" mermaidBaseValue="Reject: bad sig / expired / clock skew" id="bVoSHmtUQevQKjX1mSoY-33">
+          <mxCell edge="1" parent="bVoSHmtUQevQKjX1mSoY-1" source="bVoSHmtUQevQKjX1mSoY-22" style="curved=1;dashed=1;dashPattern=2 3;fixDash=1;startArrow=none;endArrow=block;endSize=7;strokeColor=light-dark(#333333,#cccccc);html=1;fontSize=16;labelBackgroundColor=light-dark(#E8E8E88D,#2a2a2a8D);fontFamily=Trebuchet MS,Verdana,Arial,sans-serif;fontColor=light-dark(#333333,#cccccc);exitX=0;exitY=0.11;entryX=0.07;entryY=1;rounded=0;" target="bVoSHmtUQevQKjX1mSoY-3">
+            <mxGeometry relative="1" as="geometry">
+              <Array as="points">
+                <mxPoint x="30" y="1218" />
+                <mxPoint x="30" y="1193" />
+                <mxPoint x="30" y="1168" />
+                <mxPoint x="30" y="1107" />
+                <mxPoint x="30" y="1045" />
+                <mxPoint x="30" y="984" />
+                <mxPoint x="30" y="922" />
+                <mxPoint x="30" y="897" />
+                <mxPoint x="30" y="872" />
+                <mxPoint x="30" y="811" />
+                <mxPoint x="30" y="749" />
+                <mxPoint x="30" y="715" />
+                <mxPoint x="30" y="680" />
+                <mxPoint x="30" y="619" />
+                <mxPoint x="30" y="557" />
+                <mxPoint x="30" y="523" />
+                <mxPoint x="30" y="488" />
+                <mxPoint x="30" y="427" />
+                <mxPoint x="30" y="365" />
+                <mxPoint x="30" y="340" />
+                <mxPoint x="30" y="315" />
+                <mxPoint x="30" y="254" />
+                <mxPoint x="30" y="173" />
+              </Array>
+            </mxGeometry>
+          </mxCell>
+        </UserObject>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

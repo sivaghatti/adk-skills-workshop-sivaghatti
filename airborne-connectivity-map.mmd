@@ -1,0 +1,54 @@
+flowchart TB
+    subgraph JET["🛩️ Fighter Jet"]
+        APP[Onboard App / Service Client]
+        L16RADIO[Link 16 Radio<br/>TDMA, UHF, LOS]
+        SATTERM[SATCOM Terminal<br/>e.g. MUOS/Wideband]
+        KEY[Private Key<br/>HSM / Secure Element]
+    end
+
+    subgraph TACTICAL["Tactical Data Link Layer (Line-of-Sight)"]
+        L16NET[Link 16 Network<br/>Other aircraft, AWACS, ships, ground AD]
+    end
+
+    subgraph RELAY["Beyond-Line-of-Sight Relay / Gateway Layer"]
+        BACN[BACN E-11A<br/>Airborne gateway / translator]
+        JCAN[JCAN Gateway<br/>Link16 <-> IP bridging]
+    end
+
+    subgraph SPACE["Space Layer"]
+        MILSAT[MILSATCOM<br/>WGS / AEHF / MUOS]
+    end
+
+    subgraph GROUND["Ground / Terrestrial Network"]
+        TDC[Theater Deployable Comms /<br/>Combat Info Transport System]
+        SIPRBOUND[SIPR Network Boundary<br/>PKI / DoD ICAM enforced]
+    end
+
+    subgraph CLOUD["Cloud Enclave (Secret-level Accredited)"]
+        AUTHSVC[Auth Verification<br/>Validates JWT signature<br/>using Jet's Public Key]
+        SVC[Target Service<br/>URL reachable via SIPR]
+    end
+
+    APP -->|Signs request with private key<br/>RS256/ES256 JWT| KEY
+    APP --> SATTERM
+    APP -.->|Tactical picture sharing only<br/>not for cloud reachback| L16RADIO
+    L16RADIO <--> L16NET
+    L16NET -.->|BLOS relay when needed| BACN
+    L16NET -.-> JCAN
+
+    SATTERM --> MILSAT
+    BACN --> MILSAT
+    JCAN --> MILSAT
+
+    MILSAT --> TDC
+    TDC --> SIPRBOUND
+    SIPRBOUND --> AUTHSVC
+    AUTHSVC -->|Signature valid + not expired| SVC
+    AUTHSVC -.->|Reject: bad sig / expired / clock skew| APP
+
+    style JET fill:#1a3a5c,color:#fff
+    style TACTICAL fill:#4a2c1a,color:#fff
+    style RELAY fill:#2c4a2c,color:#fff
+    style SPACE fill:#2c2c4a,color:#fff
+    style GROUND fill:#4a2c4a,color:#fff
+    style CLOUD fill:#3a3a1a,color:#fff
